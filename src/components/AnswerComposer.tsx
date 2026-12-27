@@ -1,4 +1,6 @@
 import { ChangeEvent } from 'react';
+import { Link } from 'react-router-dom';
+import { useAuth } from '../lib/auth';
 import { filesToAnswerImages } from '../lib/answerImages';
 import type { AnswerImage } from '../types';
 import { styled } from '../styles/stitches.config';
@@ -80,6 +82,9 @@ export function AnswerComposer({
   onAnswerChange: (value: string) => void;
   onImagesChange: (images: AnswerImage[]) => void;
 }) {
+  const { user, usingDemo } = useAuth();
+  const canUseAI = Boolean(user) && !usingDemo;
+
   async function handleImageInput(event: ChangeEvent<HTMLInputElement>) {
     const files = event.target.files;
     if (!files || files.length === 0) {
@@ -104,13 +109,19 @@ export function AnswerComposer({
         disabled={disabled}
       />
 
-      <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
-        <UploadLabel>
-          사진 업로드
-          <HiddenInput type="file" accept="image/*" multiple onChange={handleImageInput} disabled={disabled} />
-        </UploadLabel>
-        <Helper>텍스트가 있으면 텍스트 답안으로 채점하고, 없으면 사진 답안을 인식합니다.</Helper>
-      </div>
+      {canUseAI ? (
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+          <UploadLabel>
+            사진 업로드
+            <HiddenInput type="file" accept="image/*" multiple onChange={handleImageInput} disabled={disabled} />
+          </UploadLabel>
+          <Helper>텍스트가 있으면 텍스트 답안으로 채점하고, 없으면 사진 답안을 인식합니다.</Helper>
+        </div>
+      ) : (
+        <Helper>
+          게스트는 텍스트 답안을 규칙 기반으로 채점합니다. AI 채점과 사진 답안은 <Link to="/login">로그인</Link> 후 이용할 수 있습니다.
+        </Helper>
+      )}
 
       {answerImages.length > 0 ? (
         <ImageList>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { gradeExamAnswer } from '../lib/examGrading';
 import { recordExamAttempt } from '../lib/examAttempts';
@@ -158,6 +158,8 @@ export function ExamPaperPlayer({ year }: { year: string }) {
   const [loading, setLoading] = useState(true);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, ExamPaperAnswerDraft>>({});
+  // Keep completed items while a failed submission is retried on this screen.
+  const completed = useRef(new Map<string, ExamPaperQuestionResult>());
   const [submitting, setSubmitting] = useState(false);
   const [submitNotice, setSubmitNotice] = useState<string | undefined>();
   const [results, setResults] = useState<ExamPaperQuestionResult[] | null>(null);
@@ -169,6 +171,10 @@ export function ExamPaperPlayer({ year }: { year: string }) {
       return;
     }
 
+    completed.current = new Map();
+    setResults(null);
+    setSubmitNotice(undefined);
+    setCurrentIndex(0);
     let active = true;
     setLoading(true);
     Promise.all([fetchExamQuestions(), Promise.resolve(loadExamPaperDrafts(user.id, year))])
@@ -197,6 +203,7 @@ export function ExamPaperPlayer({ year }: { year: string }) {
 
     return () => {
       active = false;
+      completed.current = new Map();
     };
   }, [authLoading, user?.id, year]);
 
@@ -206,6 +213,7 @@ export function ExamPaperPlayer({ year }: { year: string }) {
     : null;
 
   function updateDraft(questionId: string, nextDraft: ExamPaperAnswerDraft) {
+    completed.current.delete(questionId);
     setDrafts((current) => {
       const updated = { ...current, [questionId]: nextDraft };
       if (user) {
@@ -220,6 +228,7 @@ export function ExamPaperPlayer({ year }: { year: string }) {
       return;
     }
 
+    const progress = completed.current;
     setSubmitting(true);
     setSubmitNotice(undefined);
 
@@ -227,6 +236,12 @@ export function ExamPaperPlayer({ year }: { year: string }) {
       const nextResults: ExamPaperQuestionResult[] = [];
 
       for (const [index, question] of questions.entries()) {
+        if (completed.current !== progress) return;
+        const saved = progress.get(question.id);
+        if (saved) {
+          nextResults.push(saved);
+          continue;
+        }
         const draft = drafts[question.id] ?? { questionId: question.id, userAnswer: '', answerImages: [] };
         const graded = await gradeExamAnswer({
           questionText: question.question_text,
@@ -236,6 +251,7 @@ export function ExamPaperPlayer({ year }: { year: string }) {
           answerImages: draft.answerImages,
         });
 
+        if (completed.current !== progress) return;
         await recordExamAttempt(
           user.id,
           question,
@@ -244,7 +260,7 @@ export function ExamPaperPlayer({ year }: { year: string }) {
           graded.metadata,
         );
 
-        nextResults.push({
+        const item: ExamPaperQuestionResult = {
           questionId: question.id,
           index: index + 1,
           userAnswer: draft.userAnswer,
@@ -252,9 +268,12 @@ export function ExamPaperPlayer({ year }: { year: string }) {
           scoring: graded.result,
           details: graded.details,
           metadata: graded.metadata,
-        });
+        };
+        progress.set(question.id, item);
+        nextResults.push(item);
       }
 
+      if (completed.current !== progress) return;
       const overview = buildExamPaperOverview(year, questions, nextResults);
       const aiSummary = await summarizeExamPaperWithAi({
         year,
@@ -266,12 +285,15 @@ export function ExamPaperPlayer({ year }: { year: string }) {
         })),
       });
 
+      if (completed.current !== progress) return;
+      progress.clear();
       setResults(nextResults);
       setOverallSummary(aiSummary?.summary?.trim() || overview.summary);
       setOverallAdvice(aiSummary?.advice?.trim() || overview.advice);
       clearExamPaperDrafts(user.id, year);
       setSubmitNotice(`총 ${overview.totalCount}문제 중 ${overview.submittedCount}문제를 채점했습니다.`);
     } catch (error) {
+      if (completed.current !== progress) return;
       setSubmitNotice(error instanceof Error ? error.message : '연도별 기출 채점에 실패했습니다.');
     } finally {
       setSubmitting(false);

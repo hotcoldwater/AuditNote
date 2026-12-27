@@ -1,12 +1,11 @@
 import { onRequestPost } from '../../../functions/api/grade.ts';
+import { buildCorsHeaders } from '../../../functions/api/_lib/access.ts';
 
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-  'Access-Control-Allow-Methods': 'POST, OPTIONS',
-};
+const DEFAULT_ALLOWED_ORIGINS = 'https://auditnote.cc,https://www.auditnote.cc,http://localhost:5173';
 
 Deno.serve(async (request) => {
+  const corsHeaders = buildCorsHeaders(request, Deno.env.get('ALLOWED_ORIGINS') ?? DEFAULT_ALLOWED_ORIGINS);
+
   if (request.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
   }
@@ -26,6 +25,10 @@ Deno.serve(async (request) => {
     env: {
       OPENAI_API_KEY: Deno.env.get('OPENAI_API_KEY') ?? '',
       OPENAI_MODEL: Deno.env.get('OPENAI_MODEL') ?? '',
+      OPENAI_GRADING_MODEL: Deno.env.get('OPENAI_GRADING_MODEL') ?? '',
+      SUPABASE_URL: Deno.env.get('SUPABASE_URL') ?? '',
+      SUPABASE_ANON_KEY: Deno.env.get('SUPABASE_ANON_KEY') ?? '',
+      GRADING_DAILY_LIMIT: Deno.env.get('GRADING_DAILY_LIMIT') ?? '',
     },
   } as never);
 

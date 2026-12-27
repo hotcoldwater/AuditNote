@@ -1,5 +1,7 @@
+import { checkRequestSize, clampText, jsonResponse, normalizeAnswerImages, requireGradingAccess, resolveGradingModel } from './_lib/access.ts';
+
 const RESULT_STATUSES = ['EXCELLENT', 'CORRECT', 'REVIEW', 'WRONG', 'SKIPPED'];
-const GRADING_VERSION = '2026-04-25-v1';
+const GRADING_VERSION = '2026-12-28-v3';
 const AI_WEIGHT = 0.7;
 const RULE_WEIGHT = 0.3;
 const LARGE_SCORE_GAP = 25;
@@ -25,7 +27,7 @@ const SKIPPED_ANSWERS = new Set([
 ]);
 const GENERAL_WRONG_CONCEPTS = ['절대적 확신', '완전한 보증', '모든 오류를 발견', '모든 부정을 발견', '100% 보장'];
 
-function json(data, init) {
+function json(data, init?) {
   return new Response(JSON.stringify(data), {
     status: init?.status ?? 200,
     headers: {
@@ -295,19 +297,6 @@ function detectCriticalWrongConcepts(userAnswer, wrongConcepts) {
   );
 }
 
-function normalizeAnswerImages(value) {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  return value
-    .map((item) => ({
-      dataUrl: typeof item?.dataUrl === 'string' ? item.dataUrl.trim() : '',
-      name: typeof item?.name === 'string' ? item.name.trim() : 'answer-image',
-    }))
-    .filter((item) => item.dataUrl.startsWith('data:image/'));
-}
-
 function computeRuleScore(correctAnswer, userAnswer, requiredKeywords, optionalKeywords, wrongConcepts) {
   const normalizedRequired = normalizeList(requiredKeywords);
   const normalizedOptional = normalizeList(optionalKeywords);
@@ -388,6 +377,10 @@ function finalizeResult(base, ruleScore, score) {
 }
 
 function buildFallbackResponse(correctAnswer, userAnswer, requiredKeywords, optionalKeywords, wrongConcepts, reason = '현재 AI 채점이 불안정하여 규칙 기반 채점으로 대체되었습니다.') {
+  if (!userAnswer) {
+    // There is no text to score when a photo-only request fails.
+    return jsonResponse({ error: '사진 채점에 실패했습니다. 다시 시도해 주세요.', code: 'IMAGE_GRADING_FAILED' }, 502);
+  }
   const ruleScore = computeRuleScore(correctAnswer, userAnswer, requiredKeywords, optionalKeywords, wrongConcepts);
   const summary =
     ruleScore.includedRequiredKeywords.length > 0
@@ -423,6 +416,11 @@ function buildFallbackResponse(correctAnswer, userAnswer, requiredKeywords, opti
 }
 
 export async function onRequestPost(context) {
+  const sizeIssue = checkRequestSize(context.request);
+  if (sizeIssue) {
+    return jsonResponse({ error: sizeIssue.error, code: sizeIssue.code }, sizeIssue.status);
+  }
+
   let payload;
 
   try {
@@ -431,10 +429,13 @@ export async function onRequestPost(context) {
     return json({ error: '잘못된 요청입니다.' }, { status: 400 });
   }
 
-  const title = typeof payload?.title === 'string' ? payload.title.trim() : '';
-  const correctAnswer = typeof payload?.correctAnswer === 'string' ? payload.correctAnswer.trim() : '';
-  const userAnswer = typeof payload?.userAnswer === 'string' ? payload.userAnswer.trim() : '';
+  const title = clampText(payload?.title);
+  const correctAnswer = clampText(payload?.correctAnswer);
+  const userAnswer = clampText(payload?.userAnswer);
   const answerImages = normalizeAnswerImages(payload?.answerImages);
+  if (Array.isArray(payload?.answerImages) && payload.answerImages.length !== answerImages.length) {
+    return jsonResponse({ error: '첨부한 사진의 크기, 형식과 장수를 확인해 주세요.', code: 'INVALID_IMAGES' }, 413);
+  }
   const requiredKeywords = payload?.requiredKeywords;
   const optionalKeywords = payload?.optionalKeywords;
   const wrongConcepts = payload?.wrongConcepts;
@@ -461,12 +462,13 @@ export async function onRequestPost(context) {
     });
   }
 
-  const apiKey = context.env.OPENAI_API_KEY?.trim();
-  const model = context.env.OPENAI_MODEL?.trim() || 'gpt-5-mini';
-
-  if (!apiKey) {
-    return json({ error: 'OPENAI_API_KEY가 설정되지 않았습니다.' }, { status: 500 });
+  const access = await requireGradingAccess(context.request, context.env, 'grade');
+  if (access.ok === false) {
+    return jsonResponse({ error: access.error, code: access.code }, access.status);
   }
+
+  const apiKey = context.env.OPENAI_API_KEY?.trim();
+  const model = resolveGradingModel(context.env, 'grade');
 
   const schema = {
     type: 'object',
@@ -491,7 +493,7 @@ export async function onRequestPost(context) {
     userAnswer ? '텍스트 답안이 있으면 텍스트를 기준으로 채점한다.' : '텍스트 답안이 없으면 첨부된 손글씨 이미지에서 답안을 읽어 채점한다.',
   ].join('\n\n');
 
-  const inputContent = [{ type: 'input_text', text: prompt }];
+  const inputContent: Array<Record<string, unknown>> = [{ type: 'input_text', text: prompt }];
   if (answerImages.length > 0) {
     for (const image of answerImages) {
       inputContent.push({
@@ -558,10 +560,7 @@ export async function onRequestPost(context) {
   }
 
   if (!openaiResponse.ok) {
-    const message =
-      typeof openaiPayload?.error?.message === 'string'
-        ? openaiPayload.error.message
-        : 'OpenAI API가 오류를 반환했습니다.';
+    const message = `OpenAI HTTP ${openaiResponse.status}`;
     return buildFallbackResponse(correctAnswer, userAnswer, requiredKeywords, optionalKeywords, wrongConcepts, message);
   }
 
@@ -581,8 +580,13 @@ export async function onRequestPost(context) {
     return buildFallbackResponse(correctAnswer, userAnswer, requiredKeywords, optionalKeywords, wrongConcepts, 'OpenAI 응답 필드 검증 실패');
   }
 
-  const ruleScore = computeRuleScore(correctAnswer, userAnswer, requiredKeywords, optionalKeywords, wrongConcepts);
-  const result = finalizeResult(parsedResult, ruleScore, blendScore(parsedResult.score, ruleScore.score));
+  // Handwriting is evaluated by the model. Empty text is not a second answer.
+  const ruleScore = userAnswer
+    ? computeRuleScore(correctAnswer, userAnswer, requiredKeywords, optionalKeywords, wrongConcepts)
+    : null;
+  const result = ruleScore
+    ? finalizeResult(parsedResult, ruleScore, blendScore(parsedResult.score, ruleScore.score))
+    : normalizeResult(parsedResult);
 
   return json({
     result,
@@ -590,6 +594,7 @@ export async function onRequestPost(context) {
       gradingMethod: 'ai',
       gradingModel: typeof openaiPayload?.model === 'string' ? openaiPayload.model : model,
       gradingVersion: GRADING_VERSION,
+      quota: { used: access.used, limit: access.limit },
       rawGradingResult: {
         gradingVersion: GRADING_VERSION,
         aiResult: {

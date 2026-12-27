@@ -1,13 +1,9 @@
 import type { AnswerImage, GradingMetadata, RuleScoringResult, ScoringResult } from '../types';
 import { deriveResultStatus, isSkippedAnswer, normalizeScoringResult } from './scoring';
-import { isSupabaseConfigured, supabase } from './supabase';
+import { GUEST_GRADING_NOTICE } from './localStore';
+import { requestGrading, requirePhotoResult } from './gradingRequest';
 
-const GRADING_VERSION = '2026-04-25-v1';
-const AI_WEIGHT = 0.7;
-const RULE_WEIGHT = 0.3;
-const LARGE_SCORE_GAP = 25;
-const AI_WEIGHT_WHEN_GAP = 0.8;
-const RULE_WEIGHT_WHEN_GAP = 0.2;
+const GRADING_VERSION = '2026-09-06-v2';
 const KEYWORD_LIST_SCORE_CAP = 74;
 const CRITICAL_WRONG_CONCEPT_SCORE_CAP = 59;
 const GENERAL_WRONG_CONCEPTS = ['절대적 확신', '완전한 보증', '모든 오류를 발견', '모든 부정을 발견', '100% 보장'];
@@ -25,10 +21,7 @@ interface GradeAnswerInput {
 interface GradeApiResponse {
   result?: Partial<ScoringResult>;
   metadata?: Partial<GradingMetadata>;
-  error?: string;
 }
-
-const GRADE_API_PATH = '/api/grade';
 
 function clampScore(score: number) {
   if (!Number.isFinite(score)) {
@@ -262,12 +255,23 @@ function computeRuleScore(input: GradeAnswerInput): RuleScoringResult {
   };
 }
 
-function blendScore(aiScore: number, ruleScore: number) {
-  const gap = Math.abs(aiScore - ruleScore);
-  if (gap >= LARGE_SCORE_GAP) {
-    return clampScore(aiScore * AI_WEIGHT_WHEN_GAP + ruleScore * RULE_WEIGHT_WHEN_GAP);
-  }
-  return clampScore(aiScore * AI_WEIGHT + ruleScore * RULE_WEIGHT);
+/**
+ * Coverage-based fallback used when no AI grading is available (guest mode,
+ * network failure). Shared with exam grading so both modes degrade the same way.
+ */
+export function computeCoverageDetails(correctAnswer: string, userAnswer: string) {
+  const expectedSentences = splitIntoSentences(correctAnswer);
+  const userSentences = splitIntoSentences(userAnswer);
+  const similarities = expectedSentences.map((expected) =>
+    userSentences.reduce((best, candidate) => Math.max(best, sentenceSimilarity(expected, candidate)), 0),
+  );
+  const coverage = expectedSentences.length > 0 ? similarities.reduce((sum, value) => sum + value, 0) / expectedSentences.length : 0;
+  const missingPoints = expectedSentences
+    .filter((_, index) => (similarities[index] ?? 0) < 0.45)
+    .slice(0, 4)
+    .map((unit) => unit.slice(0, 80));
+
+  return { score: clampScore(coverage * 100), coverage, missingPoints };
 }
 
 function buildFeedbackFromRule(ruleScore: RuleScoringResult) {
@@ -318,7 +322,11 @@ function finalizeResult(base: Partial<ScoringResult>, ruleScore: RuleScoringResu
   return normalized;
 }
 
-function buildLocalFallbackResult(input: GradeAnswerInput, fallbackReason = 'unsupported_region_or_api_unavailable') {
+function buildLocalFallbackResult(
+  input: GradeAnswerInput,
+  fallbackReason = 'unsupported_region_or_api_unavailable',
+  fallbackNotice = '현재 AI 채점이 불안정하여 규칙 기반 채점으로 대체되었습니다.',
+) {
   const ruleScore = computeRuleScore(input);
   const feedback = buildFeedbackFromRule(ruleScore);
   const result = finalizeResult(
@@ -336,7 +344,7 @@ function buildLocalFallbackResult(input: GradeAnswerInput, fallbackReason = 'uns
       gradingMethod: 'rule-fallback',
       gradingModel: null,
       gradingVersion: GRADING_VERSION,
-      fallbackNotice: '현재 AI 채점이 불안정하여 규칙 기반 채점으로 대체되었습니다.',
+      fallbackNotice,
       rawGradingResult: {
         gradingVersion: GRADING_VERSION,
         fallbackReason,
@@ -344,64 +352,6 @@ function buildLocalFallbackResult(input: GradeAnswerInput, fallbackReason = 'uns
       },
     } satisfies GradingMetadata,
   };
-}
-
-function normalizeGradeErrorMessage(message: string) {
-  const normalized = message.trim();
-  const lower = normalized.toLowerCase();
-
-  if (lower.includes('openai_api_key')) {
-    return 'AI채점 서버 설정이 비어 있습니다. Cloudflare Pages 환경변수 OPENAI_API_KEY를 확인해 주세요.';
-  }
-
-  if (lower.includes('openai api 호출에 실패')) {
-    return 'AI채점 서버가 OpenAI에 연결하지 못했습니다. OPENAI_API_KEY와 Functions 배포 상태를 확인해 주세요.';
-  }
-
-  if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('load failed')) {
-    return 'AI채점 서버에 연결하지 못했습니다. Cloudflare Pages Functions 배포와 도메인 연결 상태를 확인해 주세요.';
-  }
-
-  if (lower.includes('country, region, or territory not supported')) {
-    return '현재 AI채점 서버의 호출 지역이 OpenAI 지원 대상이 아니어서 로컬 기준 채점으로 대체합니다.';
-  }
-
-  return normalized || 'AI채점 응답을 처리하지 못했습니다.';
-}
-
-async function invokeSupabaseGrade(input: GradeAnswerInput) {
-  if (!isSupabaseConfigured || !supabase) {
-    return null;
-  }
-
-  const { data, error } = await supabase.functions.invoke('grade', {
-    body: input,
-  });
-
-  if (error) {
-    throw new Error(error.message || 'Supabase Edge Function 호출에 실패했습니다.');
-  }
-
-  return data as GradeApiResponse;
-}
-
-async function invokePagesGrade(input: GradeAnswerInput) {
-  const response = await fetch(GRADE_API_PATH, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(input),
-  });
-
-  let data: GradeApiResponse | null = null;
-  try {
-    data = (await response.json()) as GradeApiResponse;
-  } catch {
-    data = null;
-  }
-
-  return { response, data };
 }
 
 function buildSkippedResult() {
@@ -430,61 +380,40 @@ export async function gradeAnswer(input: GradeAnswerInput): Promise<{
     return buildSkippedResult();
   }
 
-  try {
-    let data: GradeApiResponse | null = null;
-
-    try {
-      data = await invokeSupabaseGrade(input);
-    } catch {
-      data = null;
-    }
-
-    if (!data?.result) {
-      try {
-        const pagesResult = await invokePagesGrade(input);
-        if (!pagesResult.response.ok || !pagesResult.data?.result) {
-          const normalizedError = normalizeGradeErrorMessage(
-            pagesResult.data?.error || 'AI채점 응답을 처리하지 못했습니다.',
-          );
-          return buildLocalFallbackResult(input, normalizedError);
-        }
-        data = pagesResult.data;
-      } catch (error) {
-        return buildLocalFallbackResult(
-          input,
-          normalizeGradeErrorMessage(error instanceof Error ? error.message : `Failed to fetch ${GRADE_API_PATH}`),
-        );
-      }
-    }
-
-    const resultPayload = data.result!;
-    const ruleScore = computeRuleScore(input);
-    const aiScore = typeof resultPayload.score === 'number' ? resultPayload.score : Number.NaN;
-    const status = resultPayload.resultStatus;
-    if (!Number.isFinite(aiScore) || !['EXCELLENT', 'CORRECT', 'REVIEW', 'WRONG', 'SKIPPED'].includes(String(status))) {
-      return buildLocalFallbackResult(input, 'invalid_ai_payload');
-    }
-
-    const result = finalizeResult(resultPayload, ruleScore, blendScore(aiScore, ruleScore.score));
-
-    return {
-      result,
-      metadata: {
-        gradingMethod: data.metadata?.gradingMethod ?? 'ai',
-        gradingModel: data.metadata?.gradingModel ?? null,
-        gradingVersion: data.metadata?.gradingVersion ?? GRADING_VERSION,
-        fallbackNotice: data.metadata?.fallbackNotice ?? null,
-        rawGradingResult: data.metadata?.rawGradingResult ?? {
-          gradingVersion: GRADING_VERSION,
-          ruleScore,
-          aiResult: resultPayload,
-        },
-      },
-    };
-  } catch (error) {
-    return buildLocalFallbackResult(
-      input,
-      normalizeGradeErrorMessage(error instanceof Error ? error.message : 'AI채점 처리 중 알 수 없는 오류가 발생했습니다.'),
-    );
+  const reply = await requestGrading<GradeApiResponse>('grade', input);
+  if (!reply.ok) {
+    requirePhotoResult(input, undefined, undefined, reply.reason === 'guest_mode' ? '사진 답안은 로그인 후 채점할 수 있습니다.' : reply.notice);
+    return buildLocalFallbackResult(input, reply.reason, reply.reason === 'guest_mode' ? GUEST_GRADING_NOTICE : reply.notice);
   }
+
+  const data = reply.data;
+  const resultPayload = data?.result;
+  requirePhotoResult(input, data?.metadata?.gradingMethod, resultPayload?.score);
+  if (!resultPayload || typeof resultPayload.score !== 'number' || !Number.isFinite(resultPayload.score) ||
+      !['EXCELLENT', 'CORRECT', 'REVIEW', 'WRONG', 'SKIPPED'].includes(String(resultPayload.resultStatus))) {
+    requirePhotoResult(input);
+    return buildLocalFallbackResult(input, 'invalid_ai_payload');
+  }
+
+  // The server has already combined the scores. Avoid comparing a photo to empty text.
+  const ruleScore = input.userAnswer.trim() ? computeRuleScore(input) : null;
+  const result = ruleScore
+    ? finalizeResult(resultPayload, ruleScore, resultPayload.score)
+    : normalizeScoringResult({
+        score: resultPayload.score,
+        reason: resultPayload.reason ?? '',
+        shouldAddWrongNote: resultPayload.shouldAddWrongNote ?? false,
+      });
+
+  return {
+    result,
+    metadata: {
+      gradingMethod: data.metadata?.gradingMethod ?? 'ai',
+      gradingModel: data.metadata?.gradingModel ?? null,
+      gradingVersion: data.metadata?.gradingVersion ?? GRADING_VERSION,
+      fallbackNotice: data.metadata?.fallbackNotice ?? null,
+      quota: data.metadata?.quota ?? null,
+      rawGradingResult: data.metadata?.rawGradingResult ?? { gradingVersion: GRADING_VERSION, ruleScore, aiResult: resultPayload },
+    },
+  };
 }

@@ -85,6 +85,8 @@ export function setDemoUser(user: AuthUser | null) {
 
 export const GUEST_USER_ID = 'guest-user';
 
+export const GUEST_GRADING_NOTICE = '게스트 답안은 규칙 기반으로 채점했습니다. AI 채점을 이용하려면 로그인하거나 회원가입해 주세요.';
+
 export function isGuestUserId(userId: string) {
   return userId === GUEST_USER_ID;
 }

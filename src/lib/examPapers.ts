@@ -1,6 +1,6 @@
 import type { AnswerImage, ExamGradingPayload, ExamPaperAnswerDraft, ExamPaperQuestionResult, ExamQuestion, ScoringResult } from '../types';
 import { deriveResultStatus } from './scoring';
-import { isSupabaseConfigured, supabase } from './supabase';
+import { requestGrading } from './gradingRequest';
 
 const EXAM_PAPER_DRAFTS_KEY = 'auditnote.exam_paper_drafts.v1';
 
@@ -151,32 +151,8 @@ export async function summarizeExamPaperWithAi(payload: {
   score: number;
   questionResults: Array<Pick<ExamPaperQuestionResult, 'index' | 'details' | 'scoring'>>;
 }) {
-  if (isSupabaseConfigured && supabase) {
-    try {
-      const { data, error } = await supabase.functions.invoke('grade-exam-summary', {
-        body: payload,
-      });
-      if (!error && data) {
-        return data as ExamSummaryApiResponse;
-      }
-    } catch {
-      return null;
-    }
-  }
-
-  try {
-    const response = await fetch('/api/grade-exam-summary', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-    });
-    if (!response.ok) {
-      return null;
-    }
-    return (await response.json()) as ExamSummaryApiResponse;
-  } catch {
-    return null;
-  }
+  const reply = await requestGrading<ExamSummaryApiResponse>('grade-exam-summary', payload);
+  return reply.ok && typeof reply.data?.summary === 'string' && typeof reply.data?.advice === 'string'
+    ? reply.data
+    : null;
 }
