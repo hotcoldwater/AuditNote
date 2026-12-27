@@ -138,7 +138,7 @@ export function LoginPage() {
 
   const nextPath = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname ?? '/';
 
-  if (user) {
+  if (user && !user.isGuest) {
     return <Navigate to={nextPath} replace />;
   }
 
@@ -211,11 +211,12 @@ export function LoginPage() {
               navigate('/', { replace: true });
             }}
           >
-            로그인 없이 접속
+            게스트로 연습하기
           </Button>
         </Form>
 
         <FooterText>
+          <div>AI 채점과 사진 답안은 로그인 후 이용할 수 있습니다.</div>
           <Link to="/signup">회원가입</Link>
         </FooterText>
       </AuthCard>

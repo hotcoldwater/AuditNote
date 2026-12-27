@@ -118,7 +118,7 @@ export function SignupPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  if (user) {
+  if (user && !user.isGuest) {
     return <Navigate to="/" replace />;
   }
 
