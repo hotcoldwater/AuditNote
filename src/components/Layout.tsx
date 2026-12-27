@@ -199,9 +199,13 @@ export function Layout({
               </NavLink>
             ) : null}
           </NavGroup>
-          <ProfileLink to="/settings" aria-label="개인정보설정">
+          <ProfileLink
+            to={user?.isGuest ? '/login' : '/settings'}
+            aria-label={user?.isGuest ? '로그인' : '개인정보설정'}
+            title={user?.isGuest ? '로그인하면 AI 채점을 이용할 수 있습니다.' : undefined}
+          >
             <Badge tone={usingDemo ? 'warning' : 'primary'}>
-              {user?.isGuest ? '게스트 모드' : usingDemo ? user?.nickname ?? '샘플 모드' : user?.nickname ?? '로그인'}
+              {user?.isGuest ? '로그인' : usingDemo ? user?.nickname ?? '샘플 모드' : user?.nickname ?? '로그인'}
             </Badge>
           </ProfileLink>
         </TopBarInner>

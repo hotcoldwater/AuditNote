@@ -387,7 +387,7 @@ export function ExamSessionPlayer({
 
             <div style={{ display: 'grid', gap: 12 }}>
               <Button onClick={() => void submitAnswer(answer, answerImages)} disabled={submitting}>
-                {submitting ? 'AI채점 중...' : 'AI채점'}
+                {submitting ? '채점 중...' : user?.isGuest || user?.isDemo ? '규칙 채점' : 'AI 채점'}
               </Button>
               <Button tone="ghost" onClick={() => void handleSkip()} disabled={submitting}>
                 SKIP
