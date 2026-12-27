@@ -1,3 +1,5 @@
+import { checkRequestSize, clampText, jsonResponse, normalizeAnswerImages, requireGradingAccess, resolveGradingModel } from './_lib/access.ts';
+
 const RESULT_STATUSES = ['EXCELLENT', 'CORRECT', 'REVIEW', 'WRONG', 'SKIPPED'];
 const GRADING_VERSION = '2026-04-26-exam-v1';
 const SKIPPED_ANSWERS = new Set([
@@ -17,7 +19,7 @@ const SKIPPED_ANSWERS = new Set([
   'ㅜㅜ',
 ]);
 
-function json(data, init) {
+function json(data, init?) {
   return new Response(JSON.stringify(data), {
     status: init?.status ?? 200,
     headers: {
@@ -157,19 +159,6 @@ function buildFallbackDetails(correctAnswer, userAnswer) {
   };
 }
 
-function normalizeAnswerImages(value) {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  return value
-    .map((item) => ({
-      dataUrl: typeof item?.dataUrl === 'string' ? item.dataUrl.trim() : '',
-      name: typeof item?.name === 'string' ? item.name.trim() : 'answer-image',
-    }))
-    .filter((item) => item.dataUrl.startsWith('data:image/'));
-}
-
 function normalizeDetails(details, correctAnswer) {
   return {
     score: clampScore(details?.score),
@@ -211,6 +200,10 @@ function buildResultFromDetails(details) {
 }
 
 function buildFallbackResponse(correctAnswer, userAnswer, fallbackReason = 'fallback') {
+  if (!userAnswer) {
+    // There is no text to score when a photo-only request fails.
+    return jsonResponse({ error: '사진 채점에 실패했습니다. 다시 시도해 주세요.', code: 'IMAGE_GRADING_FAILED' }, 502);
+  }
   const details = buildFallbackDetails(correctAnswer, userAnswer);
   const result = buildResultFromDetails(details);
 
@@ -232,6 +225,11 @@ function buildFallbackResponse(correctAnswer, userAnswer, fallbackReason = 'fall
 }
 
 export async function onRequestPost(context) {
+  const sizeIssue = checkRequestSize(context.request);
+  if (sizeIssue) {
+    return jsonResponse({ error: sizeIssue.error, code: sizeIssue.code }, sizeIssue.status);
+  }
+
   let payload;
 
   try {
@@ -240,11 +238,14 @@ export async function onRequestPost(context) {
     return json({ error: '잘못된 요청입니다.' }, { status: 400 });
   }
 
-  const questionText = typeof payload?.questionText === 'string' ? payload.questionText.trim() : '';
-  const correctAnswer = typeof payload?.correctAnswer === 'string' ? payload.correctAnswer.trim() : '';
-  const userAnswer = typeof payload?.userAnswer === 'string' ? payload.userAnswer.trim() : '';
-  const explanationText = typeof payload?.explanationText === 'string' ? payload.explanationText.trim() : '';
+  const questionText = clampText(payload?.questionText);
+  const correctAnswer = clampText(payload?.correctAnswer);
+  const userAnswer = clampText(payload?.userAnswer);
+  const explanationText = clampText(payload?.explanationText);
   const answerImages = normalizeAnswerImages(payload?.answerImages);
+  if (Array.isArray(payload?.answerImages) && payload.answerImages.length !== answerImages.length) {
+    return jsonResponse({ error: '첨부한 사진의 크기, 형식과 장수를 확인해 주세요.', code: 'INVALID_IMAGES' }, 413);
+  }
 
   if (!questionText || !correctAnswer) {
     return json({ error: '문제 또는 모범답안 원문이 없습니다.' }, { status: 400 });
@@ -280,12 +281,13 @@ export async function onRequestPost(context) {
     });
   }
 
-  const apiKey = context.env.OPENAI_API_KEY?.trim();
-  const model = context.env.OPENAI_GRADING_MODEL?.trim() || 'gpt-5-mini';
-
-  if (!apiKey) {
-    return json({ error: 'OPENAI_API_KEY가 설정되지 않았습니다.' }, { status: 500 });
+  const access = await requireGradingAccess(context.request, context.env, 'grade-exam');
+  if (access.ok === false) {
+    return jsonResponse({ error: access.error, code: access.code }, access.status);
   }
+
+  const apiKey = context.env.OPENAI_API_KEY?.trim();
+  const model = resolveGradingModel(context.env, 'grade-exam');
 
   const schema = {
     type: 'object',
@@ -324,7 +326,7 @@ export async function onRequestPost(context) {
     userAnswer ? '텍스트 답안이 있으므로 텍스트를 기준으로 채점하고, 이미지가 있더라도 보조적으로만 참고한다.' : '텍스트 답안이 없으면 첨부된 손글씨 이미지에서 답안을 읽어 채점한다.',
   ].join('\n\n');
 
-  const inputContent = [{ type: 'input_text', text: prompt }];
+  const inputContent: Array<Record<string, unknown>> = [{ type: 'input_text', text: prompt }];
   if (answerImages.length > 0) {
     for (const image of answerImages) {
       inputContent.push({
@@ -394,10 +396,7 @@ export async function onRequestPost(context) {
   }
 
   if (!openaiResponse.ok) {
-    const message =
-      typeof openaiPayload?.error?.message === 'string'
-        ? openaiPayload.error.message
-        : 'OpenAI API가 오류를 반환했습니다.';
+    const message = `OpenAI HTTP ${openaiResponse.status}`;
     return buildFallbackResponse(correctAnswer, userAnswer, message);
   }
 
@@ -427,6 +426,7 @@ export async function onRequestPost(context) {
       gradingMethod: 'ai',
       gradingModel: typeof openaiPayload?.model === 'string' ? openaiPayload.model : model,
       gradingVersion: GRADING_VERSION,
+      quota: { used: access.used, limit: access.limit },
       rawGradingResult: {
         gradingVersion: GRADING_VERSION,
         details,
