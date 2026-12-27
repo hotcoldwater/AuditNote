@@ -106,6 +106,7 @@ export interface GradingMetadata {
   gradingModel: string | null;
   gradingVersion?: string;
   fallbackNotice?: string | null;
+  quota?: { used: number; limit: number } | null;
   rawGradingResult: Record<string, unknown> | null;
 }
 
