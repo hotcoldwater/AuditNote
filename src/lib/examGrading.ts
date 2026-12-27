@@ -1,9 +1,10 @@
 import type { AnswerImage, ExamGradingPayload, GradingMetadata, ScoringResult } from '../types';
 import { deriveResultStatus, isSkippedAnswer } from './scoring';
-import { isSupabaseConfigured, supabase } from './supabase';
+import { computeCoverageDetails } from './aiGrading';
+import { GUEST_GRADING_NOTICE } from './localStore';
+import { requestGrading, requirePhotoResult } from './gradingRequest';
 
 const GRADING_VERSION = '2026-04-26-exam-v1';
-const GRADE_EXAM_API_PATH = '/api/grade-exam';
 
 interface GradeExamInput {
   questionText: string;
@@ -17,7 +18,6 @@ interface GradeExamApiResponse {
   result?: Partial<ScoringResult>;
   details?: Partial<ExamGradingPayload>;
   metadata?: Partial<GradingMetadata>;
-  error?: string;
 }
 
 function clampScore(score: number) {
@@ -102,45 +102,30 @@ function normalizeResult(result: Partial<ScoringResult> | undefined, details: Ex
   };
 }
 
-async function invokeSupabaseExamGrade(input: GradeExamInput) {
-  if (!isSupabaseConfigured || !supabase) {
-    return null;
-  }
-
-  const { data, error } = await supabase.functions.invoke('grade-exam', {
-    body: input,
-  });
-
-  if (error) {
-    throw new Error(error.message || 'Supabase Edge Function 호출에 실패했습니다.');
-  }
-
-  return data as GradeExamApiResponse;
-}
-
-async function invokePagesExamGrade(input: GradeExamInput) {
-  const response = await fetch(GRADE_EXAM_API_PATH, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
+function buildLocalFallback(
+  input: Pick<GradeExamInput, 'correctAnswer' | 'userAnswer'>,
+  fallbackNotice = '현재 AI 채점이 불안정하여 규칙 기반 채점으로 대체되었습니다.',
+  fallbackReason = 'api_unavailable',
+) {
+  const coverage = computeCoverageDetails(input.correctAnswer, input.userAnswer);
+  const details = normalizeDetails(
+    {
+      score: coverage.score,
+      grade: coverage.score >= 75 ? 'PASS' : coverage.score >= 60 ? 'PARTIAL' : 'FAIL',
+      confidence: 'LOW',
+      summary:
+        coverage.score >= 75
+          ? '핵심 방향은 맞지만 일부 논점 보강이 필요합니다. (규칙 기반 채점)'
+          : coverage.score >= 60
+            ? '기본 방향은 있으나 필수 논점 누락으로 점수가 제한되었습니다. (규칙 기반 채점)'
+            : '핵심 결론과 필수 논점 반영이 부족해 전반적인 보완이 필요합니다. (규칙 기반 채점)',
+      correctPoints: coverage.coverage > 0.3 ? ['모범답안 취지와 맞는 일부 표현이 반영되었습니다.'] : [],
+      missingPoints: coverage.missingPoints,
+      wrongPoints: [],
+      advice: '결론을 먼저 쓰고 필수 논점을 빠뜨리지 않도록 조문과 핵심 문장을 함께 정리해 보세요.',
     },
-    body: JSON.stringify(input),
-  });
-
-  let data: GradeExamApiResponse | null = null;
-  try {
-    data = (await response.json()) as GradeExamApiResponse;
-  } catch {
-    data = null;
-  }
-
-  return { response, data };
-}
-
-function buildLocalFallback(correctAnswer: string) {
-  const details = normalizeDetails(undefined, correctAnswer);
-  details.summary = '현재 AI 채점이 불안정하여 규칙 기반 채점으로 대체되었습니다.';
-  details.advice = '잠시 후 다시 시도하거나 답안을 더 구조적으로 정리해 보세요.';
+    input.correctAnswer,
+  );
   const result = normalizeResult(undefined, details);
   return {
     result,
@@ -149,8 +134,8 @@ function buildLocalFallback(correctAnswer: string) {
       gradingMethod: 'rule-fallback' as const,
       gradingModel: null,
       gradingVersion: GRADING_VERSION,
-      fallbackNotice: '현재 AI 채점이 불안정하여 규칙 기반 채점으로 대체되었습니다.',
-      rawGradingResult: { gradingVersion: GRADING_VERSION, details },
+      fallbackNotice,
+      rawGradingResult: { gradingVersion: GRADING_VERSION, fallbackReason, details },
     } satisfies GradingMetadata,
   };
 }
@@ -164,42 +149,30 @@ export async function gradeExamAnswer(input: GradeExamInput): Promise<{
     return buildSkippedResponse(input.correctAnswer);
   }
 
-  try {
-    let data: GradeExamApiResponse | null = null;
-
-    try {
-      data = await invokeSupabaseExamGrade(input);
-    } catch {
-      data = null;
-    }
-
-    if (!data?.details) {
-      try {
-        const pagesResult = await invokePagesExamGrade(input);
-        if (!pagesResult.response.ok || !pagesResult.data?.details) {
-          return buildLocalFallback(input.correctAnswer);
-        }
-        data = pagesResult.data;
-      } catch {
-        return buildLocalFallback(input.correctAnswer);
-      }
-    }
-
-    const details = normalizeDetails(data.details, input.correctAnswer);
-    const result = normalizeResult(data.result, details);
-
-    return {
-      result,
-      details,
-      metadata: {
-        gradingMethod: data.metadata?.gradingMethod ?? 'ai',
-        gradingModel: data.metadata?.gradingModel ?? null,
-        gradingVersion: data.metadata?.gradingVersion ?? GRADING_VERSION,
-        fallbackNotice: data.metadata?.fallbackNotice ?? null,
-        rawGradingResult: data.metadata?.rawGradingResult ?? { gradingVersion: GRADING_VERSION, details },
-      },
-    };
-  } catch {
-    return buildLocalFallback(input.correctAnswer);
+  const reply = await requestGrading<GradeExamApiResponse>('grade-exam', input);
+  if (!reply.ok) {
+    requirePhotoResult(input, undefined, undefined, reply.reason === 'guest_mode' ? '사진 답안은 로그인 후 채점할 수 있습니다.' : reply.notice);
+    return buildLocalFallback(input, reply.reason === 'guest_mode' ? GUEST_GRADING_NOTICE : reply.notice, reply.reason);
   }
+
+  const data = reply.data;
+  requirePhotoResult(input, data?.metadata?.gradingMethod, data?.result?.score ?? data?.details?.score);
+  if (!data?.details || !Number.isFinite(data.details.score)) {
+    requirePhotoResult(input);
+    return buildLocalFallback(input, undefined, 'invalid_ai_payload');
+  }
+  const details = normalizeDetails(data.details, input.correctAnswer);
+  const result = normalizeResult(data.result, details);
+  return {
+    result,
+    details,
+    metadata: {
+      gradingMethod: data.metadata?.gradingMethod ?? 'ai',
+      gradingModel: data.metadata?.gradingModel ?? null,
+      gradingVersion: data.metadata?.gradingVersion ?? GRADING_VERSION,
+      fallbackNotice: data.metadata?.fallbackNotice ?? null,
+      quota: data.metadata?.quota ?? null,
+      rawGradingResult: data.metadata?.rawGradingResult ?? { gradingVersion: GRADING_VERSION, details },
+    },
+  };
 }

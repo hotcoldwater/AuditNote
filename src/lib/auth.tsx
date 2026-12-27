@@ -12,6 +12,34 @@ import { GUEST_USER_ID, getDemoUser, getGuestUser, setDemoUser, setGuestUser } f
 import { getAuthCallbackUrl, getConfiguredSiteHostLabel } from './appUrl';
 import { isSupabaseConfigured, supabase } from './supabase';
 
+function buildGuestUser(): AuthUser {
+  return {
+    id: GUEST_USER_ID,
+    email: '',
+    nickname: '게스트',
+    isAdmin: false,
+    isGuest: true,
+  };
+}
+
+function isAnonymousUser(user: User | null | undefined) {
+  return Boolean((user as (User & { is_anonymous?: boolean }) | null | undefined)?.is_anonymous);
+}
+
+async function clearAnonymousSession() {
+  if (!supabase) {
+    return;
+  }
+  try {
+    const { data } = await supabase.auth.getSession();
+    if (data.session && isAnonymousUser(data.session.user)) {
+      await supabase.auth.signOut();
+    }
+  } catch {
+    // ignore
+  }
+}
+
 interface AuthContextValue {
   user: AuthUser | null;
   loading: boolean;
@@ -51,7 +79,7 @@ function fallbackAuthUser(user: User): AuthUser {
     fullName: user.user_metadata.full_name ?? null,
     birthDate: user.user_metadata.birth_date ?? null,
     gender: user.user_metadata.gender ?? null,
-    isAdmin: Boolean(user.user_metadata.is_admin),
+    isAdmin: false,
   };
 }
 
@@ -72,13 +100,19 @@ async function loadProfile(user: User): Promise<AuthUser> {
     fullName: data?.full_name ?? user.user_metadata.full_name ?? null,
     birthDate: data?.birth_date ?? user.user_metadata.birth_date ?? null,
     gender: data?.gender ?? user.user_metadata.gender ?? null,
-    isAdmin: data?.is_admin ?? Boolean(user.user_metadata.is_admin),
+    isAdmin: data?.is_admin === true,
   };
 }
 
 async function syncSession(session: Session | null) {
   if (!session?.user) {
     return null;
+  }
+
+  if (isAnonymousUser(session.user)) {
+    const guestUser = buildGuestUser();
+    setGuestUser(guestUser);
+    return guestUser;
   }
 
   try {
@@ -132,53 +166,55 @@ export function AuthProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     const guestUser = getGuestUser();
 
-    if (guestUser?.isGuest) {
-      setUser(guestUser);
-      setLoading(false);
-      return;
-    }
-
     if (!isSupabaseConfigured || !supabase) {
-      setUser(getDemoUser());
+      setUser(guestUser?.isGuest ? guestUser : getDemoUser());
       setLoading(false);
       return;
     }
 
     let mounted = true;
 
-    withTimeout(supabase.auth.getSession(), AUTH_TIMEOUT_MS)
-      .then(async ({ data }) => {
-        if (!mounted) {
-          return;
-        }
+    if (guestUser?.isGuest) {
+      setUser(guestUser);
+      setLoading(false);
+    }
 
-        setUser(await syncSession(data.session));
-        setLoading(false);
-      })
+    let revision = 0;
+    let pending: number | undefined;
+    const applySession = async (session: Session | null, version: number) => {
+      if (!mounted || version !== revision) return;
+      const next = await syncSession(session);
+      if (!mounted || version !== revision) return;
+      const storedGuest = getGuestUser();
+      setUser(next ?? (storedGuest?.isGuest ? storedGuest : null));
+      setLoading(false);
+    };
+
+    withTimeout(supabase.auth.getSession(), AUTH_TIMEOUT_MS)
+      .then(({ data }) => applySession(data.session, 0))
       .catch(() => {
-        if (!mounted) {
-          return;
-        }
-        setLoading(false);
+        if (mounted && revision === 0) setLoading(false);
       });
 
-    const { data } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if (!mounted) {
-        return;
-      }
-
+    // The auth callback must return before profile queries ask for another session.
+    const { data } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!mounted || event === 'INITIAL_SESSION') return;
+      const version = ++revision;
+      window.clearTimeout(pending);
       if (event === 'SIGNED_OUT') {
-        setUser(null);
+        const storedGuest = getGuestUser();
+        setUser(storedGuest?.isGuest ? storedGuest : null);
         setLoading(false);
         return;
       }
-
-      setUser(await syncSession(session));
-      setLoading(false);
+      pending = window.setTimeout(() => {
+        void applySession(session, version);
+      }, 0);
     });
 
     return () => {
       mounted = false;
+      window.clearTimeout(pending);
       data.subscription.unsubscribe();
     };
   }, []);
@@ -190,19 +226,14 @@ export function AuthProvider({ children }: PropsWithChildren) {
       supabaseEnabled: isSupabaseConfigured,
       usingDemo: Boolean(user?.isDemo || user?.isGuest) || !isSupabaseConfigured,
       enterGuestMode() {
-        const guestUser: AuthUser = {
-          id: GUEST_USER_ID,
-          email: '',
-          nickname: '게스트',
-          isAdmin: false,
-          isGuest: true,
-        };
+        const guestUser = buildGuestUser();
         setDemoUser(null);
         setGuestUser(guestUser);
         setUser(guestUser);
       },
       async signIn(email, password) {
         setGuestUser(null);
+        await clearAnonymousSession();
         if (!isSupabaseConfigured || !supabase) {
           const demoUser: AuthUser = {
             id: 'demo-user',
@@ -221,6 +252,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
       },
       async signUp(email, password, nickname, fullName, birthDate, gender) {
         setGuestUser(null);
+        await clearAnonymousSession();
         const trimmedNickname = nickname.trim();
         const trimmedFullName = fullName.trim();
         const trimmedBirthDate = birthDate.trim();
