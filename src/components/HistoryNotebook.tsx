@@ -2,41 +2,24 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Notebook, Status } from './Notebook';
 import { NotebookIcon } from './NotebookIcon';
-import { BarChart } from './BarChart';
-import { LineChart } from './LineChart';
+import { RecordsView } from './RecordsView';
+import { recordAttempts } from './recordAttempts';
+import { dayKey, type Entry, type Source } from './recordStats';
 import { useAuth } from '../lib/auth';
-import { clearStudyHistory, deleteStudyAttempt, listStudyAttempts, listUserStandardStats } from '../lib/attempts';
+import { clearStudyHistory, deleteStudyAttempt, listUserStandardStats } from '../lib/attempts';
 import { fetchActiveStandards } from '../lib/standards';
 import { listWrongNotes, resolveWrongNote } from '../lib/wrongNotes';
-import { listExamAttempts, listLatestExamWrongAttempts } from '../lib/examAttempts';
+import { listLatestExamWrongAttempts } from '../lib/examAttempts';
 import { fetchExamQuestions } from '../lib/examQuestions';
-import { getStudyPartTitle, getOrderedStudyParts } from '../lib/partMeta';
-import { buildDashboardStats } from '../lib/stats';
-import type { DashboardStats, ExamQuestion, Standard } from '../types';
-
-type Source = '전체' | '기준서' | '기출' | '연도별 시험';
-interface Entry {
-  key: string;
-  id: string;
-  source: Source;
-  context: string;
-  title: string;
-  part?: number | null;
-  chapter?: number | null;
-  status: string;
-  score?: number | null;
-  date: string;
-  method?: string | null;
-  count?: number;
-}
+import { getStudyPartTitle } from '../lib/partMeta';
+import type { ExamQuestion, Standard } from '../types';
 
 const stamp = new Intl.DateTimeFormat('ko-KR',{ timeZone:'Asia/Seoul', month:'long', day:'numeric' });
-const calendar = new Intl.DateTimeFormat('sv-SE',{ timeZone:'Asia/Seoul', year:'numeric', month:'2-digit', day:'2-digit' });
 export function recentCount(dates: string[], now = new Date()) {
-  const today = calendar.format(now);
-  const first = calendar.format(now.getTime()-6*86400000);
+  const today = dayKey(now);
+  const first = dayKey(now.getTime()-6*86400000);
   return dates.filter(value => {
-    const day = calendar.format(new Date(value));
+    const day = dayKey(new Date(value));
     return day >= first && day <= today;
   }).length;
 }
@@ -53,45 +36,46 @@ function examInfo(id: string, q?: ExamQuestion, year?: unknown) {
     context:paper ? year+'년' : q?.exam_years?.length ? q.exam_years.join(', ')+'년' : '' };
 }
 
-async function loadHistory(userId: string, wrong: boolean) {
-  const [standards, questions, stats, notes] = await Promise.all([
-    fetchActiveStandards(), fetchExamQuestions(), listUserStandardStats(userId), listWrongNotes(userId,!wrong)
+async function loadHistory(userId: string, wrong: boolean, signal: AbortSignal) {
+  const [standards, questions, results] = await Promise.all([
+    fetchActiveStandards(), fetchExamQuestions(), wrong
+      ? Promise.all([listUserStandardStats(userId),listWrongNotes(userId,false),listLatestExamWrongAttempts(userId)]).then(errors => ({errors}))
+      : recordAttempts(userId,signal).then(attempts => ({attempts}))
   ]);
   const study = new Map(standards.standards.map(s => [s.id,s]));
   const exams = new Map(questions.questions.map(q => [q.id,q]));
   const rows: Entry[] = [];
-  let dashboard: DashboardStats | undefined;
-  if (wrong) {
+  if ('errors' in results) {
+    const [stats,notes,errors] = results.errors;
     const latest = new Map(stats.map(s => [s.standard_id,s.last_score]));
     for (const n of notes) {
       if (n.is_resolved) continue;
       rows.push({ ...standardInfo(n.standard_id,study.get(n.standard_id)), key:n.id, date:n.last_attempted_at || n.created_at,
         status:n.note_status ?? 'WRONG', score:latest.get(n.standard_id), count:n.wrong_count });
     }
-    for (const {latestAttempt:a,wrongCount} of await listLatestExamWrongAttempts(userId)) {
+    for (const {latestAttempt:a,wrongCount} of errors) {
       rows.push({ ...examInfo(a.question_id,exams.get(a.question_id)), key:a.id, date:a.created_at,
         status:a.result_status, score:a.score, count:wrongCount });
     }
   } else {
-    const [attempts, examAttempts] = await Promise.all([listStudyAttempts(userId), listExamAttempts(userId)]);
-    dashboard = buildDashboardStats(standards.standards, attempts, stats, notes);
-    for (const a of [...attempts,...examAttempts]) {
+    for (const a of results.attempts) {
       if (a.result_status === 'SKIPPED') continue;
       const info = 'standard_id' in a ? standardInfo(a.standard_id,study.get(a.standard_id))
-        : examInfo(a.question_id,exams.get(a.question_id),a.raw_grading_result?.paperYear);
-      rows.push({ ...info, key:a.id, date:a.created_at, status:a.result_status, score:a.score, method:a.grading_method });
+        : examInfo(a.question_id,exams.get(a.question_id),a.paper_year);
+      rows.push({ ...info, key:a.id, date:a.created_at, status:a.result_status, score:a.score, method:a.grading_method,
+        answer:a.user_answer, feedback:'standard_id' in a ? a.ai_reason : a.ai_summary });
     }
   }
-  return { rows:rows.sort((a,b) => Date.parse(b.date)-Date.parse(a.date)), dashboard,
+  return { rows:rows.sort((a,b) => Date.parse(b.date)-Date.parse(a.date)), failed:false,
     notice:[standards.notice, questions.notice].filter(Boolean).join(' ') };
 }
 
-function accuracy(rows: Entry[]) {
-  const right = rows.filter(r => r.status === 'CORRECT' || r.status === 'EXCELLENT').length;
-  return rows.length ? Math.round(right*100/rows.length) : 0;
+export function HistoryNotebook({ wrong=false, initial='전체' }: { wrong?: boolean; initial?: Source }) {
+  const { user } = useAuth();
+  return <HistoryContent key={user?.id} wrong={wrong} initial={initial}/>;
 }
 
-export function HistoryNotebook({ wrong=false, initial='전체' }: { wrong?: boolean; initial?: Source }) {
+function HistoryContent({ wrong, initial }: { wrong: boolean; initial: Source }) {
   const { user } = useAuth();
   const [source,setSource] = useState<Source>(initial);
   const [status,setStatus] = useState('');
@@ -102,33 +86,23 @@ export function HistoryNotebook({ wrong=false, initial='전체' }: { wrong?: boo
   const [reload,setReload] = useState(0);
   useEffect(() => {
     if (!user) return;
-    let active = true;
+    const controller = new AbortController();
     setData(undefined);
-    loadHistory(user.id,wrong).then(value => { if (active) setData(value); }).catch(() => {
-      if (active) setData({ rows:[], dashboard:undefined, notice:'기록을 불러오지 못했습니다.' });
+    loadHistory(user.id,wrong,controller.signal).then(value => { if (!controller.signal.aborted) setData(value); }).catch(() => {
+      if (!controller.signal.aborted) setData({ rows:[], failed:true, notice:'기록을 불러오지 못했습니다.' });
     });
-    return () => { active = false; };
+    return () => controller.abort();
   }, [user?.id,wrong,reload]);
 
   const rows = data?.rows ?? [];
   const filtered = rows.filter(r => (source === '전체' || source === r.source) && (!status || r.status === status));
   const standards = rows.filter(r => r.source === '기준서').length;
-  const dashboard = data?.dashboard;
   const types: Source[] = ['전체','기준서','기출'];
-  if (!wrong) types.push('연도별 시험');
-  const title = wrong ? '오답노트' : '기록노트';
 
   function replay(r: Entry) {
-    const study = r.source === '기준서';
-    const query = new URLSearchParams({ [study ? 'standardId' : 'questionId']: r.id });
-    if (wrong) {
-      query.set('scope',status.toLowerCase() || 'all');
-      return (study ? '/wrong/play?' : '/wrong/exam/play?') + query;
-    }
-    query.set('mode','select');
-    query.set('partNo',String(r.part));
-    query.set('chapterNo',String(r.chapter));
-    return (study ? '/study/play?' : '/exam-notes/play?') + query;
+    const query = new URLSearchParams({ [r.source === '기준서' ? 'standardId' : 'questionId']: r.id,
+      scope:status.toLowerCase() || 'all' });
+    return (r.source === '기준서' ? '/wrong/play?' : '/wrong/exam/play?') + query;
   }
 
   async function remove(row?: Entry) {
@@ -147,48 +121,34 @@ export function HistoryNotebook({ wrong=false, initial='전체' }: { wrong?: boo
     } finally { setBusy(false); }
   }
 
+  if (!wrong) return <RecordsView entries={data?.rows} notice={data?.notice || notice} failed={data?.failed}
+    retry={() => setReload(n => n+1)} busy={busy} remove={remove}/>;
+
   const target = filtered.find(r => r.part && r.chapter);
-  return <Notebook active={wrong ? '/wrong-notes' : '/records'}>
+  return <Notebook active="/wrong-notes">
     <main className="nb-index nb-history">
       <section className="nb-summary">
-        <h1>{title}</h1>
-        {!data ? <p role="status">기록을 불러오는 중…</p> : wrong ? <>
+        <h1>오답노트</h1>
+        {!data ? <p role="status">기록을 불러오는 중…</p> : <>
           <div><strong>복습 필요 · 오답 {rows.length}개</strong><small>기준서 {standards} · 기출 {rows.length-standards}</small></div>
           {target ? <Link className="nb-primary" to={replay(target)}>오답 바로 풀기<NotebookIcon name="next"/></Link> :
             <Link className="nb-primary" to="/">학습노트로 가기</Link>}
-        </> : <div className="nb-counts">
-          <span>총 풀이<strong>{rows.length}개</strong></span>
-          <span>평균 정답률<strong>{rows.length ? accuracy(rows)+'%' : '—'}</strong></span>
-          <span>최근 7일<strong>{recentCount(rows.map(r => r.date))}개</strong></span>
-        </div>}
+        </>}
         {user?.isGuest && <small>기록을 계정에 저장하려면 로그인해 주세요. <Link to="/login">로그인</Link></small>}
         {(notice || data?.notice) && <p role="status" className="nb-notice">{notice || data?.notice}
           {!rows.length && <button onClick={() => setReload(n => n+1)}>다시 시도</button>}</p>}
       </section>
-      {!wrong && !!rows.length && <section className="nb-summary nb-parts">
-        <h2>단원별 정답률</h2>
-        {getOrderedStudyParts().map(part => {
-          const group = rows.filter(r => r.part === part);
-          return !group.length ? null : <div key={part}>
-            <strong>{String(part).padStart(2,'0')}　{getStudyPartTitle(part)}</strong>
-            <small>{group.length}문항 · 정답률 {accuracy(group)}%</small>
-            <div className="nb-track"><i style={{width:accuracy(group)+'%'}}/></div>
-          </div>;
-        })}
-      </section>}
       <section className="nb-paper nb-history-list">
-        {!wrong && <h2>최근 풀이 기록</h2>}
         <div className="nb-filters">
           <div className="nb-tabs">{types.map(type => <button key={type} aria-pressed={type === source}
             onClick={() => { setSource(type); setLimit(15); }}>{type}</button>)}</div>
           <select value={status} aria-label="결과 상태" onChange={e => {setStatus(e.target.value); setLimit(15);}}>
             <option value="">상태 전체</option><option value="WRONG">오답만</option><option value="REVIEW">복습 필요만</option>
-            {!wrong && <><option value="CORRECT">정답만</option><option value="EXCELLENT">우수만</option></>}
           </select>
         </div>
-        {data && !filtered.length && <p>{rows.length ? '조건에 맞는 문항이 없습니다.' : wrong ? '다시 풀 문항이 없습니다.' : '문제를 풀면 여기에 기록이 쌓입니다.'}</p>}
+        {data && !filtered.length && <p>{rows.length ? '조건에 맞는 문항이 없습니다.' : '다시 풀 문항이 없습니다.'}</p>}
         {filtered.slice(0,limit).map(r => <article key={r.source+r.key} className="nb-entry">
-          {wrong && <span className="nb-ribbon">{r.part ? String(r.part).padStart(2,'0') : '–'}</span>}
+          <span className="nb-ribbon">{r.part ? String(r.part).padStart(2,'0') : '–'}</span>
           <div>
             <small>{[stamp.format(new Date(r.date)),r.source,r.context,r.method === 'ai' ? 'AI 채점' : r.method ? '규칙 채점' : ''].filter(Boolean).join(' · ')}</small>
             <strong>{r.title}</strong>
@@ -196,23 +156,11 @@ export function HistoryNotebook({ wrong=false, initial='전체' }: { wrong?: boo
           </div>
           <div className="nb-entry-links">
             {r.part && r.chapter ? <Link className="nb-plain" to={replay(r)}>다시 쓰기<NotebookIcon name="right" size={14}/></Link> : <small>현재 이용 불가</small>}
-            {r.source === '기준서' && <button disabled={busy} className="nb-plain" onClick={() => void remove(r)}>{wrong ? '복습 완료' : '기록 삭제'}</button>}
+            {r.source === '기준서' && <button disabled={busy} className="nb-plain" onClick={() => void remove(r)}>복습 완료</button>}
           </div>
         </article>)}
         {filtered.length > limit && <button className="nb-plain" onClick={() => setLimit(v => v+15)}>더 보기 ({filtered.length-limit})</button>}
       </section>
-      {!wrong && !!standards && dashboard && <details className="nb-paper nb-analysis">
-        <summary>기준서 상세 분석 및 기록 관리</summary>
-        <h2>최근 7일</h2>
-        <LineChart data={dashboard.recent7Days.map(i => ({label:i.date.slice(5),value:i.count,caption:i.count+'회'}))}/>
-        <h2>점수 분포</h2>
-        <BarChart data={dashboard.scoreDistribution.map(i => ({label:i.label,value:i.count,displayValue:i.count+'회'}))}/>
-        <h2>난이도별 정답률</h2>
-        <BarChart data={dashboard.levelAccuracy.map(i => ({label:i.label,value:i.accuracyRate,displayValue:i.accuracyRate+'%'}))}/>
-        {dashboard.frequentWrongStandards.filter(i => i.wrongCount >= 2).map(i =>
-          <p key={i.standardId}>{i.standardTitle} · 오답 {i.wrongCount}회</p>)}
-        <button disabled={busy} className="nb-plain" onClick={() => void remove()}>기준서 기록 전체 삭제</button>
-      </details>}
     </main>
   </Notebook>;
 }
