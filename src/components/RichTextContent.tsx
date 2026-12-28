@@ -11,6 +11,10 @@ type ParagraphBlock = {
 
 type ContentBlock = TableBlock | ParagraphBlock;
 
+function normalizeVisibleText(value: string) {
+  return value.replace(/<br\s*\/?>/gi, '\n').replace(/&nbsp;/gi, ' ').trim();
+}
+
 function isTableSeparator(line: string) {
   return /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/.test(line.trim());
 }
@@ -85,7 +89,7 @@ export function RichTextContent({ value }: { value: string }) {
         if (block.type === 'paragraph') {
           return (
             <div key={`paragraph-${blockIndex}`} style={{ whiteSpace: 'pre-wrap', wordBreak: 'keep-all' }}>
-              {block.text}
+              {normalizeVisibleText(block.text)}
             </div>
           );
         }
@@ -107,9 +111,9 @@ export function RichTextContent({ value }: { value: string }) {
                     <th
                       key={`head-${cellIndex}`}
                       style={{
-                        border: '1px solid #d7e0ee',
-                        backgroundColor: '#eef3fb',
-                        color: '#173d7a',
+                        border: '1px solid var(--colors-border)',
+                        backgroundColor: 'var(--colors-surfaceSoft)',
+                        color: 'var(--colors-primary)',
                         textAlign: 'left',
                         padding: '10px 12px',
                         fontWeight: 700,
@@ -128,15 +132,15 @@ export function RichTextContent({ value }: { value: string }) {
                       <td
                         key={`cell-${rowIndex}-${cellIndex}`}
                         style={{
-                          border: '1px solid #d7e0ee',
+                          border: '1px solid var(--colors-border)',
                           padding: '10px 12px',
                           verticalAlign: 'top',
                           whiteSpace: 'pre-wrap',
                           wordBreak: 'keep-all',
-                          backgroundColor: rowIndex % 2 === 0 ? '#ffffff' : '#f8fbff',
+                          backgroundColor: rowIndex % 2 === 0 ? '#ffffff' : 'var(--colors-background)',
                         }}
                       >
-                        {row[cellIndex] ?? ''}
+                        {normalizeVisibleText(row[cellIndex] ?? '')}
                       </td>
                     ))}
                   </tr>

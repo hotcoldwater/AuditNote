@@ -1,209 +1,50 @@
-import { useState } from 'react';
 import type { ExamGradingPayload, ExamQuestion, GradingMetadata, IssueReportType, ScoringResult } from '../types';
 import { formatExamText } from '../lib/examQuestions';
-import { styled } from '../styles/stitches.config';
-import { Badge } from './Badge';
-import { Button } from './Button';
-import { Card } from './Card';
+import { readPreference } from '../lib/notebookPreferences';
 import { RichTextContent } from './RichTextContent';
+import { ResultActions } from './ResultPanel';
+import { NotebookIcon } from './NotebookIcon';
+import { Status } from './Notebook';
 
-const Stack = styled('div', {
-  display: 'grid',
-  gap: '$4',
-});
-
-const Section = styled('div', {
-  display: 'grid',
-  gap: '$2',
-});
-
-const Label = styled('div', {
-  fontSize: '$2',
-  color: '$primary',
-  fontWeight: 700,
-  lineHeight: 1.6,
-});
-
-const Body = styled('div', {
-  backgroundColor: '$panel',
-  border: '1px solid $borderSoft',
-  padding: '$5',
-  lineHeight: 1.9,
-  wordBreak: 'keep-all',
-});
-
-const Hint = styled('div', {
-  fontSize: '$2',
-  color: '$mutedText',
-  lineHeight: 1.7,
-});
-
-const WarningText = styled('div', {
-  fontSize: '$2',
-  color: '$danger',
-  lineHeight: 1.7,
-});
-
-function badgeTone(score: number) {
-  if (score >= 90) {
-    return 'success';
-  }
-  if (score >= 75) {
-    return 'primary';
-  }
-  if (score >= 60) {
-    return 'warning';
-  }
-  return 'danger';
-}
-
-function formatExamMeta(question: ExamQuestion) {
-  const year = question.exam_years.join(', ');
-  const source = question.source_page ? `출처 ${question.source_page}` : '';
-  return [year ? `출제 ${year}` : '', source].filter(Boolean).join(' · ');
-}
-
-export function ExamResultPanel({
-  question,
-  userAnswer,
-  result,
-  details,
-  metadata,
-  onReportIssue,
-  onNext,
-  onExit,
-}: {
+export function ExamResultPanel({ question, userAnswer, result, details, metadata, onReportIssue, onNext }: {
   question: ExamQuestion;
   userAnswer: string;
   result: ScoringResult;
   details: ExamGradingPayload;
   metadata: GradingMetadata | null;
-  onReportIssue: (reportType: IssueReportType, detail?: string) => Promise<string | void> | string | void;
-  onNext: () => void;
-  onExit: () => void;
+  onReportIssue?: (type: IssueReportType, detail?: string) => Promise<string | void>;
+  onNext?: () => void;
 }) {
-  const detailLines = [
-    ...details.missingPoints.map((item) => `- ${item}`),
-    ...details.wrongPoints.map((item) => `- ${item}`),
-  ];
-  const [reportOpen, setReportOpen] = useState(false);
-  const [reportType, setReportType] = useState<IssueReportType | null>(null);
-  const [reportDetail, setReportDetail] = useState('');
-  const [reportNotice, setReportNotice] = useState<string | null>(null);
-
-  return (
-    <Card css={{ display: 'grid', gap: '$6' }}>
-      <div style={{ display: 'grid', gap: 10 }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-          <Badge tone={badgeTone(result.score) as 'success' | 'primary' | 'warning' | 'danger'}>
-            {result.resultStatus}
-          </Badge>
-          <strong
-            style={{
-              fontSize: 32,
-              fontFamily: '"Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif',
-              color: '#173d7a',
-            }}
-          >
-            {result.score}점
-          </strong>
+  const skipped = result.resultStatus === 'SKIPPED';
+  const missing = details.missingPoints.slice(0,2).join(' · ');
+  return <>
+    <section className="nb-score" aria-label="채점 결과">
+      <div role="status">
+        <strong data-result={result.resultStatus}>
+          {!skipped && result.score + '점 · '}<Status status={result.resultStatus}/>
+        </strong>
+        {!skipped && metadata && <span>{metadata.gradingMethod === 'ai' ? 'AI 채점' : '규칙 채점'}</span>}
+      </div>
+      <div className="nb-feedback">
+        <span className="nb-ribbon"><NotebookIcon name="check" size={16}/></span>
+        <div>
+          <p>{skipped ? '건너뛴 답안은 기록에 저장되지 않습니다.' : details.summary || result.reason}</p>
+          {!!details.correctPoints.length && <p>잘 쓴 부분 · {details.correctPoints.join(' · ')}</p>}
+          {missing && <p>빠뜨린 부분 · {readPreference('highlight') ? <mark>{missing}</mark> : missing}{details.missingPoints.length > 2 && ' · '+details.missingPoints.slice(2).join(' · ')}</p>}
+          {!!details.wrongPoints.length && <p>수정할 부분 · {details.wrongPoints.join(' · ')}</p>}
+          {details.advice && <small>{details.advice}</small>}
         </div>
-        <span style={{ color: '#5f6764', lineHeight: 1.7 }}>{details.summary}</span>
-        {detailLines.length > 0 ? <WarningText>{detailLines.join('\n')}</WarningText> : null}
-        <Hint>{details.advice}</Hint>
-        {metadata?.fallbackNotice ? <Hint>{metadata.fallbackNotice}</Hint> : null}
       </div>
-
-      <Stack>
-        <Section>
-          <Label>{formatExamMeta(question)}</Label>
-          <Label>모범답안</Label>
-          <Body>
-            <RichTextContent value={formatExamText(details.modelAnswer || question.answer_text)} />
-          </Body>
-        </Section>
-        {details.correctPoints.length > 0 ? (
-          <Section>
-            <Label>맞게 쓴 부분</Label>
-            <Body>
-              <RichTextContent value={formatExamText(details.correctPoints.map((item) => `- ${item}`).join('\n'))} />
-            </Body>
-          </Section>
-        ) : null}
-        <Section>
-          <Label>내 답안</Label>
-          <Body>
-            <RichTextContent value={formatExamText(userAnswer.trim() || '미응답')} />
-          </Body>
-        </Section>
-      </Stack>
-
-      <div style={{ display: 'grid', gap: 12 }}>
-        <Button tone="ghost" onClick={() => setReportOpen((prev) => !prev)}>
-          이의제기
-        </Button>
-        {reportOpen ? (
-          <Section css={{ padding: '$4', border: '1px solid $borderSoft', backgroundColor: '$surface' }}>
-            <Label>신고 사유</Label>
-            <div style={{ display: 'grid', gap: 8 }}>
-              <Button
-                tone={reportType === 'QUESTION_AMBIGUOUS' ? 'primary' : 'secondary'}
-                onClick={() => setReportType('QUESTION_AMBIGUOUS')}
-              >
-                1. 문제가 애매함
-              </Button>
-              <Button
-                tone={reportType === 'ANSWER_INCORRECT' ? 'primary' : 'secondary'}
-                onClick={() => setReportType('ANSWER_INCORRECT')}
-              >
-                2. 답안이 이상함
-              </Button>
-              <Button
-                tone={reportType === 'GRADING_INCORRECT' ? 'primary' : 'secondary'}
-                onClick={() => setReportType('GRADING_INCORRECT')}
-              >
-                3. 채점이 이상함
-              </Button>
-            </div>
-            <textarea
-              placeholder="추가 설명이 있으면 적어 주세요. 비워도 신고는 가능합니다."
-              value={reportDetail}
-              onChange={(event) => setReportDetail(event.target.value)}
-              style={{
-                width: '100%',
-                minHeight: 96,
-                border: '1px solid #ded9d1',
-                backgroundColor: '#fffdf9',
-                color: '#263431',
-                padding: 16,
-                resize: 'vertical',
-                fontFamily: '"Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif',
-                fontSize: 13,
-                lineHeight: 1.7,
-              }}
-            />
-            <Button
-              onClick={async () => {
-                if (!reportType) {
-                  setReportNotice('이의제기 종류를 먼저 선택해 주세요.');
-                  return;
-                }
-                const notice = await onReportIssue(reportType, reportDetail);
-                setReportNotice(typeof notice === 'string' ? notice : '신고가 접수되었습니다.');
-                setReportType(null);
-                setReportDetail('');
-              }}
-            >
-              이의제기 제출
-            </Button>
-            {reportNotice ? <Hint>{reportNotice}</Hint> : null}
-          </Section>
-        ) : null}
-        <Button onClick={onNext}>다음 문제</Button>
-        <Button tone="secondary" onClick={onExit}>
-          기출노트 종료
-        </Button>
-      </div>
-    </Card>
-  );
+      {onNext && metadata?.quota && <small>오늘 기출 AI 채점 {metadata.quota.used} / {metadata.quota.limit}회 사용</small>}
+      {metadata?.fallbackNotice && <small>{metadata.fallbackNotice}</small>}
+    </section>
+    <div className="nb-compare">
+      <section><h2>내 답안</h2><RichTextContent value={userAnswer || '미응답'}/></section>
+      <section><h2>모범답안</h2><RichTextContent value={formatExamText(details.modelAnswer || question.answer_text)}/>
+        {question.source_page && <small>출처 · {question.source_page}쪽</small>}
+      </section>
+    </div>
+    {question.explanation_text && <details><summary>해설 보기</summary><RichTextContent value={formatExamText(question.explanation_text)}/></details>}
+    {onNext && onReportIssue && <ResultActions onReportIssue={onReportIssue} onNext={onNext}/>}
+  </>;
 }
