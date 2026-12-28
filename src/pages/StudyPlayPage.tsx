@@ -1,6 +1,5 @@
 import { useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Layout } from '../components/Layout';
 import { SessionPlayer } from '../components/SessionPlayer';
 import type { StudyMode } from '../types';
 
@@ -33,15 +32,14 @@ export function StudyPlayPage() {
   }, [mode]);
 
   return (
-    <Layout title="학습노트">
-      <SessionPlayer
-        mode={studyMode}
-        partNo={partNo}
-        chapterNo={chapterNo}
-        preferredStandardId={standardId}
-        examOnly={examOnly}
-        excludeSolved={excludeSolved}
-      />
-    </Layout>
+    <SessionPlayer
+      mode={studyMode}
+      unplayed={studyMode === 'SELECT' && searchParams.get('unplayed') === '1'}
+      partNo={partNo}
+      chapterNo={chapterNo}
+      preferredStandardId={standardId}
+      examOnly={examOnly}
+      excludeSolved={excludeSolved}
+    />
   );
 }
