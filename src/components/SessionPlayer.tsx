@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { gradeAnswer } from '../lib/aiGrading';
 import { recordStudyOutcome, loadUserStandardStatsMap } from '../lib/attempts';
@@ -11,110 +11,11 @@ import { fetchActiveStandards, sortStandardsForStudySequence } from '../lib/stan
 import { manuallyAddWrongNote, listWrongNotes } from '../lib/wrongNotes';
 import type { AnswerImage, GradingMetadata, ScoringResult, Standard, StudyMode, UserStandardStats } from '../types';
 import { AnswerComposer } from './AnswerComposer';
-import { Button } from './Button';
-import { Card } from './Card';
 import { ResultPanel } from './ResultPanel';
-import { styled } from '../styles/stitches.config';
+import { NotebookIcon } from './NotebookIcon';
+import '../styles/notebook.css';
 
-const Stack = styled('div', {
-  display: 'grid',
-  gap: '$6',
-});
-
-const Title = styled('h2', {
-  margin: 0,
-  fontFamily: '$heading',
-  fontSize: '$5',
-  lineHeight: 1.26,
-  color: '$primary',
-});
-
-const TitleRow = styled('div', {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '$3',
-  flexWrap: 'wrap',
-});
-
-const LevelBox = styled('span', {
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  minWidth: '48px',
-  minHeight: '34px',
-  padding: '0 12px',
-  border: '1px solid $border',
-  backgroundColor: '$primarySoft',
-  color: '$primary',
-  fontSize: '$2',
-  fontWeight: 700,
-  letterSpacing: '0.04em',
-  textTransform: 'uppercase',
-});
-
-const LocationBlock = styled('div', {
-  display: 'grid',
-  gap: '$2',
-  padding: '$5',
-  borderRadius: '$xl',
-  backgroundColor: '$panel',
-  border: '1px solid rgba(112, 146, 214, 0.16)',
-});
-
-const PartLine = styled('div', {
-  color: '$primary',
-  fontSize: '$4',
-  lineHeight: 1.3,
-  fontWeight: 700,
-  letterSpacing: '-0.02em',
-});
-
-const ChapterLine = styled('div', {
-  color: '$accent',
-  fontSize: '$3',
-  lineHeight: 1.4,
-  fontWeight: 700,
-  letterSpacing: '-0.02em',
-});
-
-const SectionLine = styled('div', {
-  color: '$mutedText',
-  fontSize: '$2',
-  lineHeight: 1.6,
-  fontWeight: 700,
-  paddingLeft: '$4',
-  borderLeft: '2px solid rgba(112, 146, 214, 0.22)',
-});
-
-const Notice = styled('div', {
-  fontSize: '$2',
-  color: '$warning',
-  lineHeight: 1.6,
-});
-
-const HistoryBadge = styled('span', {
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  minHeight: '30px',
-  padding: '0 10px',
-  border: '1px solid $borderSoft',
-  backgroundColor: '$surface',
-  color: '$mutedText',
-  fontSize: '$2',
-  fontWeight: 700,
-  letterSpacing: '0.03em',
-});
-
-const QuestionCard = styled(Card, {
-  display: 'grid',
-  gap: '$6',
-});
-
-const MetaSection = styled('section', {
-  display: 'grid',
-  gap: '$4',
-});
+const statusLabel = { EXCELLENT: '우수', CORRECT: '정답', WRONG: '오답', REVIEW: '복습', SKIPPED: '건너뜀' };
 
 export function SessionPlayer({
   mode,
@@ -123,9 +24,11 @@ export function SessionPlayer({
   preferredStandardId,
   examOnly,
   excludeSolved,
+  unplayed = false,
   wrongStatuses,
 }: {
   mode: StudyMode;
+  unplayed?: boolean;
   partNo?: number | null;
   chapterNo?: number | null;
   preferredStandardId?: string | null;
@@ -133,7 +36,7 @@ export function SessionPlayer({
   excludeSolved?: boolean;
   wrongStatuses?: Array<'WRONG' | 'REVIEW'>;
 }) {
-  const { user, loading: authLoading } = useAuth();
+  const { user, usingDemo, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | undefined>();
@@ -142,9 +45,15 @@ export function SessionPlayer({
   const [answer, setAnswer] = useState('');
   const [result, setResult] = useState<ScoringResult | null>(null);
   const [gradingMetadata, setGradingMetadata] = useState<GradingMetadata | null>(null);
+  const [reading, setReading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const busy = reading || submitting;
   const [currentHistory, setCurrentHistory] = useState<UserStandardStats | null>(null);
   const [answerImages, setAnswerImages] = useState<AnswerImage[]>([]);
+
+  const [position, setPosition] = useState('');
+  const seen = useRef(new Set<string>());
+  useEffect(() => { window.scrollTo(0, 0); }, [current?.id, result]);
 
   function pickSequentialStandard(
     standards: Standard[],
@@ -179,6 +88,9 @@ export function SessionPlayer({
     }
 
     setLoading(true);
+    setPosition('');
+    if (!excludeStandardId) seen.current.clear();
+    else if (unplayed) seen.current.add(excludeStandardId);
     setResult(null);
     setGradingMetadata(null);
     setAnswer('');
@@ -194,18 +106,22 @@ export function SessionPlayer({
 
         const wrongIds = new Set(wrongNotes.filter((item) => !item.is_resolved).map((item) => item.standard_id));
         const candidates = standardsPayload.standards.filter((item) => wrongIds.has(item.id));
-        const nextStandard = pickRandomWrongStandard(candidates, preferredStandardId, excludeStandardId);
+        const nextStandard = pickRandomWrongStandard(candidates, excludeStandardId ? undefined : preferredStandardId, excludeStandardId);
         setNotice(standardsPayload.notice);
         setCurrent(nextStandard);
         setCurrentHistory(nextStandard ? statsMap.get(nextStandard.id) ?? null : null);
         setAnswer('');
         setAnswerImages([]);
       } else if (mode === 'SELECT') {
-        const standardsPayload = await fetchActiveStandards(partNo);
+        const standardsPayload = await fetchActiveStandards(unplayed ? undefined : partNo);
         const chapterStandards = sortStandardsForStudySequence(
-          standardsPayload.standards.filter((item) => item.chapter_no === chapterNo),
+          standardsPayload.standards.filter((item) => unplayed
+            ? item.is_active && !seen.current.has(item.id) && !statsMap.get(item.id)?.attempt_count
+            : item.chapter_no === chapterNo),
         );
         const nextStandard = pickSequentialStandard(chapterStandards, preferredStandardId, excludeStandardId);
+        if (nextStandard) setPosition(unplayed ? '남은 문항 ' + chapterStandards.length + '개'
+          : '문항 ' + (chapterStandards.indexOf(nextStandard) + 1) + ' / ' + chapterStandards.length);
         setNotice(standardsPayload.notice);
         setCurrent(nextStandard);
         setCurrentHistory(nextStandard ? statsMap.get(nextStandard.id) ?? null : null);
@@ -245,10 +161,10 @@ export function SessionPlayer({
       return;
     }
     void loadQuestion();
-  }, [authLoading, chapterNo, examOnly, excludeSolved, mode, partNo, preferredStandardId, user?.id]);
+  }, [authLoading, unplayed, chapterNo, examOnly, excludeSolved, mode, partNo, preferredStandardId, user?.id]);
 
   if (authLoading) {
-    return <Card>사용자 정보를 확인하는 중...</Card>;
+    return <div className="nb nb-study" role="status">사용자 정보를 확인하는 중…</div>;
   }
 
   async function submitAnswer(submittedAnswer: string, submittedImages: AnswerImage[]) {
@@ -273,7 +189,7 @@ export function SessionPlayer({
       const outcome = await recordStudyOutcome(user.id, current, submittedAnswer, scoring, mode, metadata);
       setResult(scoring);
       setGradingMetadata(metadata);
-      setSubmitNotice(outcome.notice);
+      setSubmitNotice(scoring.resultStatus === 'SKIPPED' ? '건너뛴 답안은 기록에 저장되지 않습니다.' : outcome.notice);
     } catch (error) {
       setSubmitNotice(error instanceof Error ? error.message : 'AI채점에 실패했습니다. 잠시 후 다시 시도해 주세요.');
     } finally {
@@ -309,84 +225,78 @@ export function SessionPlayer({
     return payload.notice;
   }
 
-  if (loading) {
-    return <Card>문제를 불러오는 중...</Card>;
-  }
+  const header = (
+    <header className="nb-top">
+      <div>
+        <button onClick={() => navigate(mode === 'WRONG_NOTE' ? '/wrong-notes' : '/')} disabled={busy}><NotebookIcon name="close" />학습 종료</button>
+        <span>{current?.part_no && !loading ? current.part_no + '편 · ' : ''}{position || (mode === 'WRONG_NOTE' ? '오답노트' : '학습노트')}</span>
+      </div>
+    </header>
+  );
 
-  if (!current) {
+  if (loading || !current) {
     return (
-      <Card css={{ display: 'grid', gap: '$4' }}>
-        <strong>{mode === 'WRONG_NOTE' ? '현재 오답노트에 풀 문제가 없습니다.' : '출제 가능한 문제가 없습니다.'}</strong>
-        {mode === 'SELECT' ? <Notice>선택한 장의 기준서를 모두 확인했습니다.</Notice> : null}
-        <Button onClick={() => navigate('/')} tone="secondary">
-          홈으로 돌아가기
-        </Button>
-      </Card>
+      <div className="nb nb-study">
+        {header}
+        <main className="nb-paper nb-task" role="status">
+          {loading ? '문제를 불러오는 중…' : <>
+            {notice && <p className="nb-notice">{notice}</p>}
+            <h1>{unplayed ? '이번 학습을 마쳤습니다.' : mode === 'WRONG_NOTE'
+              ? '오답노트에 풀 문제가 없습니다.' : mode === 'SELECT' ? '이 장의 학습을 마쳤습니다.' : '출제 가능한 문제가 없습니다.'}</h1>
+            <button className="nb-primary" onClick={() => navigate('/study/setup')}>학습 범위 설정</button>
+            <button className="nb-plain" onClick={() => navigate('/')}>학습노트로 돌아가기</button>
+          </>}
+        </main>
+      </div>
     );
   }
 
   return (
-    <Stack>
-      {notice ? <Notice>{notice}</Notice> : null}
-      {submitNotice ? <Notice>{submitNotice}</Notice> : null}
-      <QuestionCard>
-        <MetaSection>
-          <LocationBlock>
-            {getStandardLocationLines(current).map((line, index) => {
-              if (index === 0) {
-                return <PartLine key={line}>{line}</PartLine>;
-              }
-              if (index === 1) {
-                return <ChapterLine key={line}>{line}</ChapterLine>;
-              }
-              return <SectionLine key={line}>{line}</SectionLine>;
-            })}
-          </LocationBlock>
-          <TitleRow>
-            <LevelBox>{`Lv${current.level}`}</LevelBox>
-            <Title>{current.title}</Title>
-            {currentHistory?.last_result_status ? <HistoryBadge>{currentHistory.last_result_status}</HistoryBadge> : null}
-          </TitleRow>
-        </MetaSection>
-
-        <div>
-          <AnswerComposer
-            answer={answer}
-            answerImages={answerImages}
-            onAnswerChange={setAnswer}
-            onImagesChange={setAnswerImages}
-            disabled={Boolean(result) || submitting}
-            placeholder="답안을 작성하세요."
-          />
-        </div>
-
-        {!result ? (
-          <div style={{ display: 'grid', gap: 12 }}>
-            <Button onClick={() => void submitAnswer(answer, answerImages)} disabled={!current || submitting}>
-              {submitting ? '채점 중...' : user?.isGuest || user?.isDemo ? '규칙 채점' : 'AI 채점'}
-            </Button>
-            <Button tone="ghost" onClick={() => void handleSkip()} disabled={submitting}>
-              SKIP
-            </Button>
-            <Button tone="secondary" onClick={() => navigate('/')} disabled={submitting}>
-              학습 종료
-            </Button>
+    <div className="nb nb-study">
+      {header}
+      <main className="nb-paper nb-task">
+        {!result && notice && <p className="nb-notice">{notice}</p>}
+        <header>
+          <div className="nb-path">
+            <span>{getStandardLocationLines(current).join('  ›  ') || '기준서 학습'}</span>
+            <b>Lv.{current.level}</b>
           </div>
-        ) : null}
-      </QuestionCard>
-
-      {result ? (
-        <ResultPanel
-          standard={current}
-          userAnswer={summarizeAnswerInput(answer, answerImages)}
-          result={result}
-          metadata={gradingMetadata}
-          onAddWrongNote={handleManualWrongNote}
-          onReportIssue={handleReportIssue}
-          onNext={() => void loadQuestion(current.id)}
-          onExit={() => navigate('/')}
-        />
-      ) : null}
-    </Stack>
+          <h1>{current.title}</h1>
+          {!result && currentHistory?.last_result_status &&
+            <small>직전 결과 · {statusLabel[currentHistory.last_result_status]}</small>}
+        </header>
+        {!result ? (
+          <div className="nb-write">
+            <label htmlFor="answer">내 답안</label>
+            <AnswerComposer onReadingChange={setReading}
+              answer={answer}
+              answerImages={answerImages}
+              onAnswerChange={setAnswer}
+              onImagesChange={setAnswerImages}
+              disabled={busy}
+              placeholder="기억나는 내용을 문장으로 적어 보세요"
+            />
+            <div className="nb-actions">
+              <button className="nb-plain" onClick={() => void handleSkip()} disabled={busy}>건너뛰기</button>
+              <button className="nb-primary" onClick={() => void submitAnswer(answer, answerImages)}
+                disabled={busy || (!answer.trim() && !answerImages.length)}>
+                {submitting ? '채점 중…' : usingDemo ? '규칙 채점' : 'AI 채점'}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <ResultPanel
+            standard={current}
+            userAnswer={summarizeAnswerInput(answer, answerImages)}
+            result={result}
+            metadata={gradingMetadata}
+            onAddWrongNote={handleManualWrongNote}
+            onReportIssue={handleReportIssue}
+            onNext={() => void loadQuestion(current.id)}
+          />
+        )}
+        {submitNotice && <p role="status" className="nb-notice">{submitNotice}</p>}
+      </main>
+    </div>
   );
 }

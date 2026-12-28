@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { summarizeAnswerInput } from '../lib/answerImages';
 import { gradeExamAnswer } from '../lib/examGrading';
@@ -8,109 +8,11 @@ import { submitIssueReport } from '../lib/issueReports';
 import { useAuth } from '../lib/auth';
 import type { AnswerImage, ExamAttempt, ExamGradingPayload, ExamQuestion, GradingMetadata, ScoringResult } from '../types';
 import { AnswerComposer } from './AnswerComposer';
-import { Button } from './Button';
-import { Card } from './Card';
 import { ExamReviewStatusBadge, ExamReviewTools } from './ExamReviewTools';
 import { ExamResultPanel } from './ExamResultPanel';
 import { RichTextContent } from './RichTextContent';
-import { styled } from '../styles/stitches.config';
-
-const Stack = styled('div', {
-  display: 'grid',
-  gap: '$6',
-});
-
-const Notice = styled('div', {
-  fontSize: '$2',
-  color: '$warning',
-  lineHeight: 1.6,
-});
-
-const QuestionCard = styled(Card, {
-  display: 'grid',
-  gap: '$6',
-});
-
-const MetaBlock = styled('div', {
-  display: 'grid',
-  gap: '$2',
-  padding: '$5',
-  border: '1px solid $borderSoft',
-  backgroundColor: '$panel',
-});
-
-const PartLine = styled('div', {
-  color: '$primary',
-  fontSize: '$4',
-  lineHeight: 1.3,
-  fontWeight: 700,
-});
-
-const ChapterLine = styled('div', {
-  color: '$accent',
-  fontSize: '$3',
-  lineHeight: 1.4,
-  fontWeight: 700,
-});
-
-const SectionLine = styled('div', {
-  color: '$mutedText',
-  fontSize: '$2',
-  lineHeight: 1.6,
-  fontWeight: 700,
-});
-
-const TitleRow = styled('div', {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '$3',
-  flexWrap: 'wrap',
-});
-
-const LevelBox = styled('span', {
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  minWidth: '48px',
-  minHeight: '34px',
-  padding: '0 12px',
-  border: '1px solid $border',
-  backgroundColor: '$primarySoft',
-  color: '$primary',
-  fontSize: '$2',
-  fontWeight: 700,
-});
-
-const HistoryBadge = styled('span', {
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  minHeight: '30px',
-  padding: '0 10px',
-  border: '1px solid $borderSoft',
-  backgroundColor: '$surface',
-  color: '$mutedText',
-  fontSize: '$2',
-  fontWeight: 700,
-});
-
-const Title = styled('h2', {
-  margin: 0,
-  fontFamily: '$heading',
-  fontSize: '$4',
-  lineHeight: 1.5,
-  color: '$primary',
-});
-
-const QuestionBody = styled('div', {
-  backgroundColor: '$panel',
-  border: '1px solid $borderSoft',
-  padding: '$5',
-  color: '$text',
-  fontSize: '$3',
-  lineHeight: 1.9,
-  wordBreak: 'keep-all',
-});
+import { NotebookIcon } from './NotebookIcon';
+import { Status } from './Notebook';
 
 function pickSequentialQuestion(
   questions: ExamQuestion[],
@@ -128,7 +30,7 @@ function pickSequentialQuestion(
     }
   }
 
-  if (preferredQuestionId) {
+  if (!excludeQuestionId && preferredQuestionId) {
     const preferred = questions.find((item) => item.id === preferredQuestionId);
     if (preferred) {
       return preferred;
@@ -143,7 +45,7 @@ function pickRandomQuestion(questions: ExamQuestion[], preferredQuestionId?: str
     return null;
   }
 
-  if (preferredQuestionId) {
+  if (!excludeQuestionId && preferredQuestionId) {
     const preferred = questions.find((item) => item.id === preferredQuestionId);
     if (preferred) {
       return preferred;
@@ -157,14 +59,6 @@ function pickRandomQuestion(questions: ExamQuestion[], preferredQuestionId?: str
 
   const index = Math.floor(Math.random() * pool.length);
   return pool[index] ?? pool[0] ?? null;
-}
-
-function buildLocationLines(question: ExamQuestion) {
-  return [
-    `${question.part_no}편: ${question.part_title || `${question.part_no}편`}`,
-    `${question.chapter_no}장: ${question.chapter_title || `${question.chapter_no}장`}`,
-    question.section_title ? `${question.section_no ?? ''}절: ${question.section_title}` : null,
-  ].filter(Boolean) as string[];
 }
 
 export function ExamSessionPlayer({
@@ -182,7 +76,7 @@ export function ExamSessionPlayer({
   excludeSolved?: boolean;
   wrongStatuses?: Array<'WRONG' | 'REVIEW'>;
 }) {
-  const { user, loading: authLoading } = useAuth();
+  const { user, usingDemo, loading: authLoading } = useAuth();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | undefined>();
@@ -192,11 +86,13 @@ export function ExamSessionPlayer({
   const [result, setResult] = useState<ScoringResult | null>(null);
   const [details, setDetails] = useState<ExamGradingPayload | null>(null);
   const [gradingMetadata, setGradingMetadata] = useState<GradingMetadata | null>(null);
+  const [reading, setReading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const busy = reading || submitting;
   const [latestAttempt, setLatestAttempt] = useState<ExamAttempt | null>(null);
   const [answerImages, setAnswerImages] = useState<AnswerImage[]>([]);
 
-  const locationLines = useMemo(() => (current ? buildLocationLines(current) : []), [current]);
+  const [position, setPosition] = useState('');
 
   async function loadQuestion(excludeQuestionId?: string | null) {
     if (!user) {
@@ -238,6 +134,9 @@ export function ExamSessionPlayer({
       }
 
       setNotice(questionsPayload.notice);
+      setPosition(mode === 'SELECT' && nextQuestion
+        ? (baseQuestions.findIndex(q => q.id === nextQuestion.id)+1) + ' / ' + baseQuestions.length
+        : '');
       setCurrent(nextQuestion);
       setLatestAttempt(nextQuestion ? latestAttemptMap.get(nextQuestion.id) ?? null : null);
     } catch {
@@ -253,7 +152,9 @@ export function ExamSessionPlayer({
       return;
     }
     void loadQuestion();
-  }, [authLoading, chapterNo, mode, partNo, preferredQuestionId, user?.id]);
+  }, [authLoading, chapterNo, excludeSolved, mode, partNo, preferredQuestionId, user?.id]);
+
+  useEffect(() => { window.scrollTo(0,0); }, [current?.id, result]);
 
   async function submitAnswer(submittedAnswer: string, submittedImages: AnswerImage[]) {
     if (!user || !current || submitting) {
@@ -277,7 +178,7 @@ export function ExamSessionPlayer({
       setResult(payload.result);
       setDetails(payload.details);
       setGradingMetadata(payload.metadata);
-      setSubmitNotice(outcome.notice);
+      setSubmitNotice(payload.result.resultStatus === 'SKIPPED' ? undefined : outcome.notice);
       if (payload.result.resultStatus !== 'SKIPPED') {
         setLatestAttempt({
           id: outcome.attempt?.id ?? 'local',
@@ -323,95 +224,55 @@ export function ExamSessionPlayer({
     setCurrent((existing) => (existing?.id === question.id ? { ...existing, ...question } : existing));
   }
 
-  if (authLoading) {
-    return <Card>사용자 정보를 확인하는 중...</Card>;
-  }
+  const back = mode === 'WRONG_NOTE' ? '/wrong-notes' : '/exam-notes';
+  const years = current?.exam_years.join(', ');
+  const header = <header className="nb-top"><div>
+    <button disabled={busy} onClick={() => navigate(back)}><NotebookIcon name="close"/>학습 종료</button>
+    <span>{years ? years+'년 기출' : '기출노트'}{position && ' · '+position}</span>
+  </div></header>;
+  if (authLoading || loading || !current) return <div className="nb nb-study">{header}
+    <main className="nb-task nb-paper" role="status">
+      {authLoading || loading ? '기출문제를 불러오는 중…' : <>
+        <h1>{mode === 'WRONG_NOTE' ? '남은 기출 오답이 없습니다.' : '이 범위에 남은 문항이 없습니다.'}</h1>
+        {notice && <p className="nb-notice">{notice}</p>}
+        <button className="nb-primary" onClick={() => navigate(back)}>목록으로 돌아가기</button>
+      </>}
+    </main>
+  </div>;
 
-  if (loading) {
-    return <Card>기출문제를 불러오는 중...</Card>;
-  }
-
-  if (!current) {
-    return (
-      <Card css={{ display: 'grid', gap: '$4' }}>
-        <strong>{mode === 'WRONG_NOTE' ? '현재 기출 오답에 풀 문제가 없습니다.' : '출제 가능한 기출문제가 없습니다.'}</strong>
-        <Notice>{mode === 'WRONG_NOTE' ? '최근 기출 오답이 없거나 모두 다시 확인했습니다.' : '선택한 범위의 문제를 모두 확인했습니다.'}</Notice>
-        <Button onClick={() => navigate(mode === 'WRONG_NOTE' ? '/wrong-notes/exam' : '/exam-notes')} tone="secondary">
-          {mode === 'WRONG_NOTE' ? '기출 오답으로 돌아가기' : '기출노트로 돌아가기'}
-        </Button>
-      </Card>
-    );
-  }
-
-  return (
-    <Stack>
-      {notice ? <Notice>{notice}</Notice> : null}
-      {submitNotice ? <Notice>{submitNotice}</Notice> : null}
-
-      <QuestionCard>
-        <MetaBlock>
-          {locationLines.map((line, index) => {
-            if (index === 0) {
-              return <PartLine key={line}>{line}</PartLine>;
-            }
-            if (index === 1) {
-              return <ChapterLine key={line}>{line}</ChapterLine>;
-            }
-            return <SectionLine key={line}>{line}</SectionLine>;
-          })}
-        </MetaBlock>
-
-        <TitleRow>
-          <LevelBox>{`문제 ${current.problem_no ?? '-'}`}</LevelBox>
-          <Title>{current.section_title || '기출문제'}</Title>
-          <ExamReviewStatusBadge reviewStatus={current.review_status} />
-          {latestAttempt?.result_status ? <HistoryBadge>{latestAttempt.result_status}</HistoryBadge> : null}
-        </TitleRow>
-
-        <QuestionBody>
-          <RichTextContent value={formatExamText(current.question_text)} />
-        </QuestionBody>
-
-        <ExamReviewTools question={current} onSaved={handleReviewSaved} />
-
-        {!result ? (
-          <>
-            <AnswerComposer
-              answer={answer}
-              answerImages={answerImages}
-              onAnswerChange={setAnswer}
-              onImagesChange={setAnswerImages}
-              disabled={submitting}
-              placeholder="답안을 작성하세요."
-            />
-
-            <div style={{ display: 'grid', gap: 12 }}>
-              <Button onClick={() => void submitAnswer(answer, answerImages)} disabled={submitting}>
-                {submitting ? '채점 중...' : user?.isGuest || user?.isDemo ? '규칙 채점' : 'AI 채점'}
-              </Button>
-              <Button tone="ghost" onClick={() => void handleSkip()} disabled={submitting}>
-                SKIP
-              </Button>
-              <Button tone="secondary" onClick={() => navigate('/exam-notes')} disabled={submitting}>
-                기출노트 종료
-              </Button>
-            </div>
-          </>
-        ) : null}
-      </QuestionCard>
-
-      {result && details ? (
-        <ExamResultPanel
-          question={current}
-          userAnswer={summarizeAnswerInput(answer, answerImages)}
-          result={result}
-          details={details}
-          metadata={gradingMetadata}
-          onReportIssue={handleReportIssue}
-          onNext={() => void loadQuestion(current.id)}
-          onExit={() => navigate(mode === 'WRONG_NOTE' ? '/wrong-notes/exam' : '/exam-notes')}
-        />
-      ) : null}
-    </Stack>
-  );
+  const body = <RichTextContent value={formatExamText(current.question_text)}/>;
+  return <div className="nb nb-study">
+    {header}
+    <main className={'nb-wide ' + (result ? 'nb-paper nb-results' : 'nb-split')}>
+      <section id="question" className={result ? '' : 'nb-paper nb-pane'}>
+        <div className="nb-path">
+          <span>{current.part_no}편 › {current.chapter_no}장 {current.chapter_title.replace(/^제?\d+장\s*/, '')}</span>
+          <ExamReviewStatusBadge reviewStatus={current.review_status}/>
+        </div>
+        <h1>{current.section_title || '기출문제'}{current.problem_no ? ' · 문제 '+current.problem_no : ''}</h1>
+        {!result && latestAttempt && <small>직전 결과 <Status status={latestAttempt.result_status}/></small>}
+        {notice && !result && <p className="nb-notice">{notice}</p>}
+        {result ? <details><summary>문제 다시 보기</summary>{body}</details> :
+          <div className="nb-question">{body}</div>}
+        <ExamReviewTools question={current} onSaved={handleReviewSaved}/>
+      </section>
+      {result && details ?
+        <ExamResultPanel question={current} result={result} details={details} metadata={gradingMetadata}
+          userAnswer={summarizeAnswerInput(answer,answerImages)}
+          onReportIssue={handleReportIssue} onNext={() => void loadQuestion(current.id)}/> :
+        <section className="nb-paper nb-pane nb-write">
+          <label htmlFor="answer">내 답안</label>
+          <AnswerComposer onReadingChange={setReading} answer={answer} answerImages={answerImages} disabled={busy}
+            placeholder="물음이 여러 개라면 번호를 구분해 작성해 주세요."
+            onAnswerChange={setAnswer} onImagesChange={setAnswerImages}/>
+          <div className="nb-actions">
+            <button className="nb-plain" onClick={() => document.getElementById('question')?.scrollIntoView()}>문제 보기</button>
+            <button className="nb-plain" disabled={busy} onClick={() => void handleSkip()}>건너뛰기</button>
+            <button className="nb-primary" disabled={busy || (!answer.trim() && !answerImages.length)}
+              onClick={() => void submitAnswer(answer, answerImages)}>{submitting ? '채점 중…' : usingDemo ? '규칙 채점' : 'AI 채점'}</button>
+          </div>
+        </section>}
+      {submitNotice && <p className="nb-notice" role="status">{submitNotice}</p>}
+    </main>
+  </div>;
 }

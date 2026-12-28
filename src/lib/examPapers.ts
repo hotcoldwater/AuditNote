@@ -35,8 +35,9 @@ function loadDraftStore() {
 function saveDraftStore(store: StoredDraftPayload) {
   try {
     window.localStorage.setItem(EXAM_PAPER_DRAFTS_KEY, JSON.stringify(store));
+    return true;
   } catch {
-    return;
+    return false;
   }
 }
 
@@ -56,7 +57,7 @@ export function saveExamPaperDraft(
   byYear[draft.questionId] = draft;
   byUser[year] = byYear;
   store[userId] = byUser;
-  saveDraftStore(store);
+  return saveDraftStore(store);
 }
 
 export function clearExamPaperDrafts(userId: string, year: string) {
@@ -97,7 +98,7 @@ export function buildExamPaperOverview(
     const weight = getWeight(question);
     weightedSum += questionResult.scoring.score * weight;
     weightTotal += weight;
-    submittedCount += 1;
+    if (questionResult.scoring.resultStatus !== 'SKIPPED') submittedCount += 1;
   }
 
   const score = weightTotal > 0 ? clampScore(weightedSum / weightTotal) : 0;

@@ -1,8 +1,6 @@
-import { useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ExamPaperPlayer } from '../components/ExamPaperPlayer';
 import { ExamSessionPlayer } from '../components/ExamSessionPlayer';
-import { Layout } from '../components/Layout';
 
 function parseOptionalNumber(value: string | null) {
   if (!value) {
@@ -23,22 +21,16 @@ export function ExamPlayPage() {
   const year = searchParams.get('year');
 
   if (mode === 'exam' && year) {
-    return (
-      <Layout title="기출노트">
-        <ExamPaperPlayer year={year} />
-      </Layout>
-    );
+    return <ExamPaperPlayer year={year} />;
   }
 
   return (
-    <Layout title="기출노트">
-      <ExamSessionPlayer
-        mode={mode === 'select' ? 'SELECT' : mode === 'part' ? 'RANDOM' : 'RANDOM'}
-        partNo={partNo}
-        chapterNo={chapterNo}
-        preferredQuestionId={questionId}
-        excludeSolved={excludeSolved}
-      />
-    </Layout>
+    <ExamSessionPlayer
+      mode={mode === 'select' ? 'SELECT' : 'RANDOM'}
+      partNo={partNo}
+      chapterNo={chapterNo}
+      preferredQuestionId={questionId}
+      excludeSolved={excludeSolved}
+    />
   );
 }

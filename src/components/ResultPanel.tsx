@@ -1,110 +1,11 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { GradingMetadata, IssueReportType, ScoringResult, Standard } from '../types';
-import { formatAnswerForDisplay, formatExamYears, getStandardSourceRefText } from '../lib/standardDisplay';
-import { styled } from '../styles/stitches.config';
-import { Badge } from './Badge';
-import { Button } from './Button';
-import { Card } from './Card';
+import { formatAnswerForDisplay, getStandardSourceRefText } from '../lib/standardDisplay';
+import { readPreference } from '../lib/notebookPreferences';
 import { RichTextContent } from './RichTextContent';
+import { NotebookIcon } from './NotebookIcon';
 
-const Stack = styled('div', {
-  display: 'grid',
-  gap: '$4',
-});
-
-const Section = styled('div', {
-  display: 'grid',
-  gap: '$2',
-});
-
-const SectionTitle = styled('div', {
-  fontSize: '$2',
-  color: '$primary',
-  fontWeight: 700,
-  lineHeight: 1.6,
-});
-
-const Reference = styled('div', {
-  fontSize: '$2',
-  color: '$mutedText',
-  lineHeight: 1.7,
-});
-
-const AnswerMeta = styled('div', {
-  display: 'grid',
-  gap: '$1',
-});
-
-const AnswerMetaTitle = styled('div', {
-  fontSize: '$3',
-  color: '$primary',
-  fontWeight: 700,
-  lineHeight: 1.5,
-});
-
-const TitleRow = styled('div', {
-  display: 'flex',
-  alignItems: 'center',
-  gap: '$2',
-  flexWrap: 'wrap',
-});
-
-const LevelBox = styled('span', {
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  minWidth: '42px',
-  minHeight: '28px',
-  padding: '0 10px',
-  border: '1px solid $border',
-  backgroundColor: '$primarySoft',
-  color: '$primary',
-  fontSize: '$2',
-  fontWeight: 700,
-  letterSpacing: '0.03em',
-  textTransform: 'uppercase',
-});
-
-const Body = styled('div', {
-  backgroundColor: '$panel',
-  borderRadius: '$md',
-  padding: '$5',
-  lineHeight: 1.9,
-  border: '1px solid $borderSoft',
-  wordBreak: 'keep-all',
-});
-
-const Hint = styled('div', {
-  fontSize: '$2',
-  color: '$mutedText',
-  lineHeight: 1.7,
-});
-
-const TextInput = styled('textarea', {
-  width: '100%',
-  minHeight: '96px',
-  border: '1px solid $borderSoft',
-  backgroundColor: '$panel',
-  color: '$text',
-  padding: '$4',
-  resize: 'vertical',
-  fontFamily: '$body',
-  fontSize: '$2',
-  lineHeight: 1.7,
-});
-
-function badgeTone(score: number) {
-  if (score >= 90) {
-    return 'success';
-  }
-  if (score >= 75) {
-    return 'primary';
-  }
-  if (score >= 60) {
-    return 'warning';
-  }
-  return 'danger';
-}
+const labels = { EXCELLENT: '우수', CORRECT: '정답', REVIEW: '복습', WRONG: '오답', SKIPPED: '건너뜀' };
 
 function buildDetailFeedback(metadata: GradingMetadata | null) {
   const raw = metadata?.rawGradingResult;
@@ -133,14 +34,14 @@ function buildDetailFeedback(metadata: GradingMetadata | null) {
     }
 
     if (missingPoints.length === 1) {
-      return `${missingPoints[0]} 관련 설명이 빠져 감점되었습니다.`;
+      return `${missingPoints[0]} 관련 설명을 확인해 보세요.`;
     }
 
-    return `${missingPoints.slice(0, 3).join(', ')} 관련 설명이 부족해 핵심 요건 충족도가 낮아졌습니다.`;
+    return `${missingPoints.slice(0, 2).join(', ')} 관련 설명을 확인해 보세요.`;
   })();
   const wrongConceptText =
     wrongConcepts.length > 0
-      ? `${wrongConcepts.slice(0, 2).join(', ')}${wrongConcepts.length > 2 ? ' 등' : ''}처럼 오해될 표현이 있어 추가 감점되었습니다.`
+      ? `${wrongConcepts.slice(0, 2).join(', ')}${wrongConcepts.length > 2 ? ' 등' : ''} 표현의 의미를 다시 확인해 보세요.`
       : '';
 
   return [missingText, wrongConceptText].filter(Boolean).join(' ');
@@ -154,7 +55,6 @@ export function ResultPanel({
   onAddWrongNote,
   onReportIssue,
   onNext,
-  onExit,
 }: {
   standard: Standard;
   userAnswer: string;
@@ -163,123 +63,93 @@ export function ResultPanel({
   onAddWrongNote: () => Promise<void> | void;
   onReportIssue: (reportType: IssueReportType, detail?: string) => Promise<string | void> | string | void;
   onNext: () => void;
-  onExit: () => void;
 }) {
-  const examYears = formatExamYears(standard.exam_years);
-  const [reportOpen, setReportOpen] = useState(false);
-  const [reportType, setReportType] = useState<IssueReportType | null>(null);
-  const [reportDetail, setReportDetail] = useState('');
-  const [reportNotice, setReportNotice] = useState<string | null>(null);
-
+  const examYears = standard.exam_years.length > 0;
   const canManualAdd = result.resultStatus === 'CORRECT' || result.resultStatus === 'EXCELLENT';
-  const detailFeedback = buildDetailFeedback(metadata);
+  const detailFeedback = result.resultStatus === 'SKIPPED' ? null : buildDetailFeedback(metadata);
+
 
   return (
-    <Card css={{ display: 'grid', gap: '$6', '&::before': { display: 'none' } }}>
-      <div style={{ display: 'grid', gap: 10 }}>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-          <Badge tone={badgeTone(result.score) as 'success' | 'primary' | 'warning' | 'danger'}>
-            {result.resultStatus}
-          </Badge>
-          <strong
-            style={{
-              fontSize: 32,
-              fontFamily: '"Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif',
-              color: '#173d7a',
-            }}
-          >
-            {result.score}점
+    <>
+      <section className="nb-score" aria-label="채점 결과">
+        <div role="status">
+          <strong data-result={result.resultStatus}>
+            {canManualAdd && <NotebookIcon name="check" size={18}/>}
+            {result.resultStatus === 'SKIPPED' ? '건너뜀' : result.score + '점 · ' + labels[result.resultStatus]}
           </strong>
+          {metadata && result.resultStatus !== 'SKIPPED' &&
+            <span>{metadata.gradingMethod === 'ai' ? 'AI 채점' : '규칙 채점'}</span>}
         </div>
-        <span style={{ color: '#5f6764', lineHeight: 1.7 }}>{result.reason}</span>
-        {detailFeedback ? <span style={{ color: '#b93a3a', lineHeight: 1.7 }}>{detailFeedback}</span> : null}
-        {result.shouldRecommendReview ? <Hint>복습 권장</Hint> : null}
-        {metadata?.fallbackNotice ? <Hint>{metadata.fallbackNotice}</Hint> : null}
+        <div className="nb-feedback">
+          <span className="nb-ribbon"><NotebookIcon name="check" size={18}/></span>
+          <div>{result.reason}
+            {detailFeedback && <p>{readPreference('highlight') ? <mark>{detailFeedback}</mark> : detailFeedback}</p>}
+            {result.shouldRecommendReview && <small>복습 권장</small>}
+          </div>
+        </div>
+        {metadata?.quota && <small>오늘 기준서 AI 채점 {metadata.quota.used} / {metadata.quota.limit}회 사용</small>}
+        {metadata?.fallbackNotice && <small>{metadata.fallbackNotice}</small>}
+      </section>
+      <div className="nb-compare">
+        <section>
+          <h2>내 답안</h2>
+          <RichTextContent value={userAnswer.trim() || '미응답'} />
+        </section>
+        <section>
+          <h2>모범답안</h2>
+          <RichTextContent value={formatAnswerForDisplay(standard.answer)} />
+          <small>출처 · {getStandardSourceRefText(standard)}</small>
+          {examYears && <small>출제 연도 · {standard.exam_years.join(', ')}</small>}
+        </section>
       </div>
-
-      <Stack>
-        <Section>
-          <AnswerMeta>
-            <TitleRow>
-              <LevelBox>{`Lv${standard.level}`}</LevelBox>
-              <AnswerMetaTitle>{standard.title}</AnswerMetaTitle>
-            </TitleRow>
-            <SectionTitle>{getStandardSourceRefText(standard)}</SectionTitle>
-            {examYears ? <Reference>{`출제: ${examYears}`}</Reference> : null}
-          </AnswerMeta>
-          <Reference>모범답안</Reference>
-          <Body>
-            <RichTextContent value={formatAnswerForDisplay(standard.answer)} />
-          </Body>
-        </Section>
-        <Section>
-          <Reference>내 답안</Reference>
-          <Body>
-            <RichTextContent value={userAnswer.trim() || '미응답'} />
-          </Body>
-        </Section>
-      </Stack>
-
-      <div style={{ display: 'grid', gap: 12 }}>
-        {canManualAdd ? (
-          <Button tone="ghost" onClick={() => void onAddWrongNote()}>
-            오답노트로 보내기
-          </Button>
-        ) : null}
-        <Button tone="ghost" onClick={() => setReportOpen((prev) => !prev)}>
-          이의제기
-        </Button>
-        {reportOpen ? (
-          <Section css={{ padding: '$4', border: '1px solid $borderSoft', backgroundColor: '$surface' }}>
-            <Reference>신고 사유</Reference>
-            <div style={{ display: 'grid', gap: 8 }}>
-              <Button
-                tone={reportType === 'QUESTION_AMBIGUOUS' ? 'primary' : 'secondary'}
-                onClick={() => setReportType('QUESTION_AMBIGUOUS')}
-              >
-                1. 문제가 애매함
-              </Button>
-              <Button
-                tone={reportType === 'ANSWER_INCORRECT' ? 'primary' : 'secondary'}
-                onClick={() => setReportType('ANSWER_INCORRECT')}
-              >
-                2. 답안이 이상함
-              </Button>
-              <Button
-                tone={reportType === 'GRADING_INCORRECT' ? 'primary' : 'secondary'}
-                onClick={() => setReportType('GRADING_INCORRECT')}
-              >
-                3. 채점이 이상함
-              </Button>
-            </div>
-            <TextInput
-              placeholder="추가 설명이 있으면 적어 주세요. 비워도 신고는 가능합니다."
-              value={reportDetail}
-              onChange={(event) => setReportDetail(event.target.value)}
-            />
-            <Button
-              onClick={async () => {
-                if (!reportType) {
-                  setReportNotice('이의제기 종류를 먼저 선택해 주세요.');
-                  return;
-                }
-                const notice = await onReportIssue(reportType, reportDetail);
-                setReportNotice(typeof notice === 'string' ? notice : '신고가 접수되었습니다.');
-                setReportType(null);
-                setReportDetail('');
-              }}
-            >
-              이의제기 제출
-            </Button>
-            {reportNotice ? <Hint>{reportNotice}</Hint> : null}
-          </Section>
-        ) : null}
-        <Button onClick={onNext}>다음 문제</Button>
-        <Button tone="secondary" onClick={onExit}>
-          학습 종료
-        </Button>
-      </div>
-      {metadata?.gradingVersion ? <Hint>{metadata.gradingVersion}</Hint> : null}
-    </Card>
+      <ResultActions onNext={onNext} onReportIssue={onReportIssue} onAddWrongNote={canManualAdd ? onAddWrongNote : undefined}/>
+    </>
   );
+}
+
+export function ResultActions({ onNext, onReportIssue, onAddWrongNote }: {
+  onNext: () => void;
+  onReportIssue: (type: IssueReportType, detail?: string) => Promise<string | void> | string | void;
+  onAddWrongNote?: () => Promise<void> | void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  return <div className="nb-actions">
+    {onAddWrongNote && <button className="nb-plain" onClick={() => void onAddWrongNote()}>
+      <NotebookIcon name="add" size={18}/>오답노트에 추가
+    </button>}
+    <button className="nb-plain" onClick={() => dialog.current?.showModal()}><NotebookIcon name="flag" size={18}/>이의제기</button>
+    <button className="nb-primary" onClick={onNext}>다음 문제 <NotebookIcon name="next"/></button>
+    <dialog className="nb-picker" ref={dialog} aria-labelledby="report-title">
+      <div>
+        <header><h2 id="report-title">이의제기</h2><button aria-label="닫기" onClick={() => dialog.current?.close()}><NotebookIcon name="close"/></button></header>
+        <form className="nb-form" onSubmit={async event => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const data = new FormData(form);
+          setBusy(true);
+          try {
+            const reply = await onReportIssue(data.get('type') as IssueReportType, String(data.get('detail')));
+            setNotice(reply || '신고가 접수되었습니다.');
+            form.reset();
+          } catch {
+            setNotice('이의제기를 전송하지 못했습니다. 다시 시도해 주세요.');
+          } finally {
+            setBusy(false);
+          }
+        }}>
+          <select name="type" aria-label="신고 사유" required defaultValue="">
+            <option value="" disabled>사유를 선택하세요</option>
+            <option value="QUESTION_AMBIGUOUS">문제가 애매함</option>
+            <option value="ANSWER_INCORRECT">모범답안 오류</option>
+            <option value="GRADING_INCORRECT">채점 오류</option>
+          </select>
+          <textarea name="detail" aria-label="추가 설명" placeholder="추가 설명 (선택)" rows={4}/>
+          <button className="nb-primary" disabled={busy}>이의제기 제출</button>
+          {notice && <p role="status">{notice}</p>}
+        </form>
+      </div>
+    </dialog>
+  </div>;
 }

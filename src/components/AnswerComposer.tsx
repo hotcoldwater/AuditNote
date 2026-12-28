@@ -1,9 +1,10 @@
-import { ChangeEvent } from 'react';
+import { useState, type ChangeEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../lib/auth';
 import { filesToAnswerImages } from '../lib/answerImages';
 import type { AnswerImage } from '../types';
 import { styled } from '../styles/stitches.config';
+import { NotebookIcon } from './NotebookIcon';
 import { Textarea } from './Textarea';
 
 const Stack = styled('div', {
@@ -16,7 +17,8 @@ const UploadLabel = styled('label', {
   alignItems: 'center',
   justifyContent: 'center',
   width: 'fit-content',
-  minHeight: '42px',
+  minHeight: '44px',
+  '&:focus-within': { outline: '2px solid #315fcc' },
   padding: '0 14px',
   border: '1px solid $borderSoft',
   backgroundColor: '$surface',
@@ -27,7 +29,10 @@ const UploadLabel = styled('label', {
 });
 
 const HiddenInput = styled('input', {
-  display: 'none',
+  position: 'absolute',
+  width: 1,
+  height: 1,
+  clipPath: 'inset(50%)',
 });
 
 const Helper = styled('div', {
@@ -72,6 +77,7 @@ export function AnswerComposer({
   answerImages,
   disabled,
   placeholder = '답안을 작성하세요.',
+  onReadingChange,
   onAnswerChange,
   onImagesChange,
 }: {
@@ -79,24 +85,37 @@ export function AnswerComposer({
   answerImages: AnswerImage[];
   disabled?: boolean;
   placeholder?: string;
+  onReadingChange?: (reading: boolean) => void;
   onAnswerChange: (value: string) => void;
   onImagesChange: (images: AnswerImage[]) => void;
 }) {
   const { user, usingDemo } = useAuth();
   const canUseAI = Boolean(user) && !usingDemo;
 
+  const [error, setError] = useState('');
+  const [reading, setReading] = useState(false);
+
   async function handleImageInput(event: ChangeEvent<HTMLInputElement>) {
-    const files = event.target.files;
-    if (!files || files.length === 0) {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = '';
+    if (!files.length) return;
+    if (answerImages.length + files.length > 3) {
+      setError('사진은 문항당 최대 3장까지 첨부할 수 있습니다.');
       return;
     }
-
-    const nextImages = await filesToAnswerImages(files);
-    if (nextImages.length > 0) {
-      onImagesChange([...answerImages, ...nextImages]);
+    onReadingChange?.(true);
+    setReading(true);
+    setError('');
+    try {
+      const next = await filesToAnswerImages(files);
+      if (next.length !== files.length) setError('지원하지 않는 파일이 있습니다. JPG, PNG, WebP, HEIC 또는 HEIF 사진을 선택해 주세요.');
+      if (next.length) onImagesChange([...answerImages, ...next]);
+    } catch {
+      setError('사진을 읽지 못했습니다. 파일을 다시 선택해 주세요.');
+    } finally {
+      onReadingChange?.(false);
+      setReading(false);
     }
-
-    event.target.value = '';
   }
 
   return (
@@ -106,14 +125,15 @@ export function AnswerComposer({
         placeholder={placeholder}
         value={answer}
         onChange={(event) => onAnswerChange(event.target.value)}
-        disabled={disabled}
+        disabled={disabled || reading}
       />
 
+      {error && <p className="nb-notice" role="alert">{error}</p>}
       {canUseAI ? (
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
           <UploadLabel>
-            사진 업로드
-            <HiddenInput type="file" accept="image/*" multiple onChange={handleImageInput} disabled={disabled} />
+            <NotebookIcon name="camera"/> {reading ? '불러오는 중…' : '사진 첨부'} ({answerImages.length}/3)
+            <HiddenInput type="file" accept="image/*" multiple onChange={handleImageInput} disabled={disabled || reading || answerImages.length >= 3} />
           </UploadLabel>
           <Helper>텍스트가 있으면 텍스트 답안으로 채점하고, 없으면 사진 답안을 인식합니다.</Helper>
         </div>
@@ -132,7 +152,7 @@ export function AnswerComposer({
                 <strong style={{ color: '#173d7a', fontSize: 14, lineHeight: 1.5 }}>{image.name}</strong>
                 <Helper>{answer.trim() ? '현재는 텍스트 답안이 우선 채점됩니다.' : '최종 제출 시 사진 답안을 인식합니다.'}</Helper>
               </div>
-              <RemoveButton type="button" onClick={() => onImagesChange(answerImages.filter((item) => item.id !== image.id))}>
+              <RemoveButton disabled={disabled || reading} aria-label={image.name+' 삭제'} type="button" onClick={() => onImagesChange(answerImages.filter((item) => item.id !== image.id))}>
                 삭제
               </RemoveButton>
             </ImageRow>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { gradeExamAnswer } from '../lib/examGrading';
 import { recordExamAttempt } from '../lib/examAttempts';
@@ -14,141 +14,11 @@ import {
 import { useAuth } from '../lib/auth';
 import type { AnswerImage, ExamPaperAnswerDraft, ExamPaperQuestionResult, ExamQuestion } from '../types';
 import { AnswerComposer } from './AnswerComposer';
-import { Badge } from './Badge';
-import { Button } from './Button';
-import { Card } from './Card';
 import { ExamReviewStatusBadge, ExamReviewTools } from './ExamReviewTools';
 import { RichTextContent } from './RichTextContent';
-import { styled } from '../styles/stitches.config';
-
-const Stack = styled('div', {
-  display: 'grid',
-  gap: '$6',
-});
-
-const Notice = styled('div', {
-  fontSize: '$2',
-  color: '$warning',
-  lineHeight: 1.6,
-});
-
-const HeaderCard = styled(Card, {
-  display: 'grid',
-  gap: '$4',
-});
-
-const HeaderTitle = styled('h2', {
-  margin: 0,
-  fontFamily: '$heading',
-  fontSize: '$5',
-  lineHeight: 1.2,
-  color: '$primary',
-});
-
-const HeaderMeta = styled('div', {
-  color: '$mutedText',
-  fontSize: '$2',
-  lineHeight: 1.7,
-});
-
-const QuestionNav = styled('div', {
-  display: 'flex',
-  flexWrap: 'wrap',
-  gap: '$2',
-});
-
-const QuestionIndexButton = styled('button', {
-  all: 'unset',
-  cursor: 'pointer',
-  minWidth: '42px',
-  minHeight: '42px',
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  border: '1px solid $borderSoft',
-  backgroundColor: '$surface',
-  color: '$primary',
-  fontSize: '$2',
-  fontWeight: 700,
-  variants: {
-    active: {
-      true: {
-        backgroundColor: '$primarySoft',
-        borderColor: '$border',
-      },
-    },
-  },
-});
-
-const QuestionCard = styled(Card, {
-  display: 'grid',
-  gap: '$5',
-});
-
-const QuestionTitle = styled('div', {
-  display: 'flex',
-  alignItems: 'center',
-  justifyContent: 'space-between',
-  gap: '$3',
-  flexWrap: 'wrap',
-});
-
-const Title = styled('h3', {
-  margin: 0,
-  fontSize: '$4',
-  lineHeight: 1.5,
-  color: '$primary',
-});
-
-const Body = styled('div', {
-  border: '1px solid $borderSoft',
-  backgroundColor: '$panel',
-  padding: '$5',
-  fontSize: '$3',
-  lineHeight: 1.9,
-  wordBreak: 'keep-all',
-});
-
-const ActionRow = styled('div', {
-  display: 'flex',
-  gap: '$2',
-  flexWrap: 'wrap',
-});
-
-const ResultCard = styled(Card, {
-  display: 'grid',
-  gap: '$5',
-});
-
-const ResultList = styled('div', {
-  display: 'grid',
-  gap: '$4',
-});
-
-const ResultItem = styled('div', {
-  display: 'grid',
-  gap: '$3',
-  padding: '$4',
-  border: '1px solid $borderSoft',
-  backgroundColor: '$surface',
-});
-
-function badgeTone(score: number) {
-  if (score >= 90) {
-    return 'success';
-  }
-  if (score >= 75) {
-    return 'primary';
-  }
-  if (score >= 60) {
-    return 'warning';
-  }
-  return 'danger';
-}
-
-function detailLines(result: ExamPaperQuestionResult) {
-  return [...result.details.missingPoints, ...result.details.wrongPoints].slice(0, 4);
-}
+import { NotebookIcon } from './NotebookIcon';
+import { ExamResultPanel } from './ExamResultPanel';
+import { Status } from './Notebook';
 
 export function ExamPaperPlayer({ year }: { year: string }) {
   const navigate = useNavigate();
@@ -160,9 +30,14 @@ export function ExamPaperPlayer({ year }: { year: string }) {
   const [drafts, setDrafts] = useState<Record<string, ExamPaperAnswerDraft>>({});
   // Keep completed items while a failed submission is retried on this screen.
   const completed = useRef(new Map<string, ExamPaperQuestionResult>());
+  const [reading, setReading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const busy = reading || submitting;
   const [submitNotice, setSubmitNotice] = useState<string | undefined>();
   const [results, setResults] = useState<ExamPaperQuestionResult[] | null>(null);
+  const unsaved = useRef(new Set<string>());
+  const [aiOverview, setAiOverview] = useState(false);
+  const notices = useRef(new Map<string,string>());
   const [overallSummary, setOverallSummary] = useState<string>('');
   const [overallAdvice, setOverallAdvice] = useState<string>('');
 
@@ -172,6 +47,8 @@ export function ExamPaperPlayer({ year }: { year: string }) {
     }
 
     completed.current = new Map();
+    notices.current.clear();
+    unsaved.current.clear();
     setResults(null);
     setSubmitNotice(undefined);
     setCurrentIndex(0);
@@ -214,13 +91,9 @@ export function ExamPaperPlayer({ year }: { year: string }) {
 
   function updateDraft(questionId: string, nextDraft: ExamPaperAnswerDraft) {
     completed.current.delete(questionId);
-    setDrafts((current) => {
-      const updated = { ...current, [questionId]: nextDraft };
-      if (user) {
-        saveExamPaperDraft(user.id, year, nextDraft);
-      }
-      return updated;
-    });
+    setDrafts(current => ({ ...current, [questionId]: nextDraft }));
+    if (user && saveExamPaperDraft(user.id, year, nextDraft)) unsaved.current.delete(questionId);
+    else unsaved.current.add(questionId);
   }
 
   async function submitExamPaper() {
@@ -252,14 +125,20 @@ export function ExamPaperPlayer({ year }: { year: string }) {
         });
 
         if (completed.current !== progress) return;
-        await recordExamAttempt(
+        const savedAttempt = await recordExamAttempt(
           user.id,
           question,
           summarizeDraftAnswer(draft.userAnswer, draft.answerImages),
           graded.result,
-          graded.metadata,
+          { ...graded.metadata, rawGradingResult: { ...graded.metadata.rawGradingResult, paperYear: year } },
         );
 
+        if (completed.current !== progress) return;
+        if (savedAttempt.notice && graded.result.resultStatus !== 'SKIPPED') {
+          notices.current.set(question.id, savedAttempt.notice);
+        } else {
+          notices.current.delete(question.id);
+        }
         const item: ExamPaperQuestionResult = {
           questionId: question.id,
           index: index + 1,
@@ -288,10 +167,11 @@ export function ExamPaperPlayer({ year }: { year: string }) {
       if (completed.current !== progress) return;
       progress.clear();
       setResults(nextResults);
+      setAiOverview(Boolean(aiSummary?.summary?.trim()));
       setOverallSummary(aiSummary?.summary?.trim() || overview.summary);
       setOverallAdvice(aiSummary?.advice?.trim() || overview.advice);
       clearExamPaperDrafts(user.id, year);
-      setSubmitNotice(`총 ${overview.totalCount}문제 중 ${overview.submittedCount}문제를 채점했습니다.`);
+      setSubmitNotice(`총 ${overview.totalCount}문제 중 ${overview.submittedCount}문제를 채점했습니다. ` + [...new Set(notices.current.values())].join(' '));
     } catch (error) {
       if (completed.current !== progress) return;
       setSubmitNotice(error instanceof Error ? error.message : '연도별 기출 채점에 실패했습니다.');
@@ -304,173 +184,84 @@ export function ExamPaperPlayer({ year }: { year: string }) {
     setQuestions((current) => current.map((item) => (item.id === question.id ? { ...item, ...question } : item)));
   }
 
-  if (authLoading) {
-    return <Card>사용자 정보를 확인하는 중...</Card>;
-  }
-
-  if (loading) {
-    return <Card>연도별 기출문제를 불러오는 중...</Card>;
-  }
-
-  if (!currentQuestion) {
-    return (
-      <Card css={{ display: 'grid', gap: '$4' }}>
-        <strong>선택한 연도의 기출문제가 없습니다.</strong>
-        <Notice>현재 업로드된 기출 DB에서 해당 연도로 묶인 문제가 아직 없습니다.</Notice>
-        <Button tone="secondary" onClick={() => navigate('/exam-notes')}>
-          기출노트로 돌아가기
-        </Button>
-      </Card>
-    );
-  }
-
+  const hasAnswer = (id: string) => Boolean(drafts[id]?.userAnswer.trim() || drafts[id]?.answerImages.length);
+  const count = questions.filter(q => hasAnswer(q.id)).length;
   const overview = results ? buildExamPaperOverview(year, questions, results) : null;
+  const header = <header className="nb-top"><div>
+    <button disabled={busy} onClick={() => navigate('/exam-notes')}><NotebookIcon name="close"/>시험 종료</button>
+    <strong>{year}년 기출 {results ? '결과' : ''}</strong>
+    {!results && !!questions.length && <span>작성 {count} / {questions.length}</span>}
+  </div></header>;
+  if (loading || authLoading || !currentQuestion || !currentDraft) return <div className="nb nb-study">{header}
+    <main className="nb-narrow" role="status">{loading || authLoading ? '시험지를 불러오는 중…' : notice || '응시할 수 있는 문항이 없습니다.'}</main>
+  </div>;
 
-  return (
-    <Stack>
-      {notice ? <Notice>{notice}</Notice> : null}
-      {submitNotice ? <Notice>{submitNotice}</Notice> : null}
+  function move(index: number) {
+    setCurrentIndex(index);
+    window.scrollTo(0,0);
+  }
 
-      {!results ? (
-        <>
-          <HeaderCard>
-            <HeaderTitle>{`${year} 기출시험`}</HeaderTitle>
-            <HeaderMeta>{`${questions.length}문제 · 이전/다음으로 이동하며 답안을 저장합니다.`}</HeaderMeta>
-            <QuestionNav>
-              {questions.map((question, index) => {
-                const draft = drafts[question.id];
-                const hasAnswer = Boolean(draft?.userAnswer?.trim() || draft?.answerImages?.length);
-                return (
-                  <QuestionIndexButton
-                    key={question.id}
-                    type="button"
-                    active={index === currentIndex}
-                    onClick={() => setCurrentIndex(index)}
-                    title={hasAnswer ? '답안 작성됨' : '미작성'}
-                  >
-                    {index + 1}
-                  </QuestionIndexButton>
-                );
-              })}
-            </QuestionNav>
-          </HeaderCard>
-
-          <QuestionCard>
-            <QuestionTitle>
-              <Title>{`${currentIndex + 1}번 문제`}</Title>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <ExamReviewStatusBadge reviewStatus={currentQuestion.review_status} />
-                <Badge tone="primary">{`${currentIndex + 1} / ${questions.length}`}</Badge>
-              </div>
-            </QuestionTitle>
-
-            <Body>
-              <RichTextContent value={formatExamText(currentQuestion.question_text)} />
-            </Body>
-
-            <ExamReviewTools question={currentQuestion} onSaved={handleReviewSaved} />
-
-            <AnswerComposer
-              answer={currentDraft?.userAnswer ?? ''}
-              answerImages={currentDraft?.answerImages ?? []}
-              onAnswerChange={(value) =>
-                updateDraft(currentQuestion.id, {
-                  questionId: currentQuestion.id,
-                  userAnswer: value,
-                  answerImages: currentDraft?.answerImages ?? [],
-                })
-              }
-              onImagesChange={(images) =>
-                updateDraft(currentQuestion.id, {
-                  questionId: currentQuestion.id,
-                  userAnswer: currentDraft?.userAnswer ?? '',
-                  answerImages: images,
-                })
-              }
-              disabled={submitting}
-              placeholder="문제별 답안을 작성하세요."
-            />
-
-            <ActionRow>
-              <Button tone="secondary" onClick={() => setCurrentIndex((index) => Math.max(0, index - 1))} disabled={currentIndex === 0 || submitting}>
-                이전
-              </Button>
-              <Button tone="secondary" onClick={() => setCurrentIndex((index) => Math.min(questions.length - 1, index + 1))} disabled={currentIndex === questions.length - 1 || submitting}>
-                다음
-              </Button>
-              <Button onClick={() => void submitExamPaper()} disabled={submitting}>
-                {submitting ? '전체 채점 중...' : '최종 제출'}
-              </Button>
-              <Button tone="ghost" onClick={() => navigate('/exam-notes')} disabled={submitting}>
-                기출노트 종료
-              </Button>
-            </ActionRow>
-          </QuestionCard>
-        </>
-      ) : null}
-
-      {results && overview ? (
-        <ResultCard>
-          <div style={{ display: 'grid', gap: 10 }}>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-              <Badge tone={badgeTone(overview.score) as 'success' | 'primary' | 'warning' | 'danger'}>
-                {overview.resultStatus}
-              </Badge>
-              <strong style={{ fontSize: 32, color: '#173d7a' }}>{overview.score}점</strong>
-            </div>
-            <div style={{ color: '#5f6764', lineHeight: 1.7 }}>{overallSummary}</div>
-            {overallAdvice ? <div style={{ color: '#b93a3a', lineHeight: 1.7 }}>{overallAdvice}</div> : null}
-          </div>
-
-          <ResultList>
-            {results.map((resultItem) => {
-              const question = questions.find((item) => item.id === resultItem.questionId);
-              if (!question) {
-                return null;
-              }
-
-              return (
-                <ResultItem key={resultItem.questionId}>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-                    <Badge tone={badgeTone(resultItem.scoring.score) as 'success' | 'primary' | 'warning' | 'danger'}>
-                      {resultItem.scoring.resultStatus}
-                    </Badge>
-                    <strong style={{ color: '#173d7a' }}>{`${resultItem.index}번 · ${resultItem.scoring.score}점`}</strong>
-                  </div>
-                  <div style={{ color: '#5f6764', lineHeight: 1.7 }}>{resultItem.details.summary}</div>
-                  {detailLines(resultItem).length > 0 ? (
-                    <div style={{ color: '#b93a3a', lineHeight: 1.7 }}>{detailLines(resultItem).join(' ')}</div>
-                  ) : null}
-                  <div style={{ display: 'grid', gap: 8 }}>
-                    <strong style={{ color: '#173d7a' }}>모범답안</strong>
-                    <Body>
-                      <RichTextContent value={formatExamText(resultItem.details.modelAnswer || question.answer_text)} />
-                    </Body>
-                  </div>
-                  {question.explanation_text ? (
-                    <div style={{ display: 'grid', gap: 8 }}>
-                      <strong style={{ color: '#173d7a' }}>해설</strong>
-                      <Body>
-                        <RichTextContent value={formatExamText(question.explanation_text)} />
-                      </Body>
-                    </div>
-                  ) : null}
-                  <div style={{ display: 'grid', gap: 8 }}>
-                    <strong style={{ color: '#173d7a' }}>내 답안</strong>
-                      <Body>
-                      <RichTextContent value={formatExamText(summarizeDraftAnswer(resultItem.userAnswer, resultItem.answerImages))} />
-                      </Body>
-                  </div>
-                </ResultItem>
-              );
-            })}
-          </ResultList>
-
-          <ActionRow>
-            <Button onClick={() => navigate('/exam-notes')}>기출노트로 돌아가기</Button>
-          </ActionRow>
-        </ResultCard>
-      ) : null}
-    </Stack>
-  );
+  return <div className="nb nb-study">
+    {header}
+    {results && overview ? <main className="nb-wide nb-paper nb-results">
+      <h1>{year}년 기출 · 환산 {overview.score}점</h1>
+      <small>학습용 환산 점수입니다. 문항과 모범답안 길이에 따라 가중치를 적용합니다.</small>
+      <p className="nb-notice" role="status">{submitNotice}</p>
+      <section>
+        <h2>{aiOverview ? 'AI 총평' : '기본 총평'}</h2>
+        <p>{overallSummary}</p>
+        <p>{overallAdvice}</p>
+      </section>
+      <section className="nb-breakdown">
+        <h2>문항별 결과</h2>
+        {results.map((item,i) => <details key={item.questionId}>
+          <summary>{i+1}. {questions[i].section_title || questions[i].chapter_title}
+            <Status status={item.scoring.resultStatus}/> {item.scoring.resultStatus !== 'SKIPPED' && item.scoring.score+'점'}
+          </summary>
+          <div className="nb-question"><RichTextContent value={formatExamText(questions[i].question_text)}/></div>
+          <ExamResultPanel question={questions[i]} result={item.scoring} metadata={item.metadata} details={item.details}
+            userAnswer={summarizeDraftAnswer(item.userAnswer, item.answerImages)}/>
+        </details>)}
+      </section>
+      <button className="nb-primary" onClick={() => navigate('/exam-notes')}>기출노트로 돌아가기</button>
+    </main> :
+    <main className="nb-wide nb-test">
+      <aside className="nb-summary">
+        <div><h2>문항 이동</h2><small>실선은 작성, 점선은 미작성, 남색은 현재 문항입니다.</small></div>
+        <div className="nb-numbers">
+          {questions.map((q,i) => <button key={q.id} disabled={busy} aria-current={currentIndex === i ? 'step' : undefined}
+            data-filled={hasAnswer(q.id)} aria-label={i+1+'번 '+(hasAnswer(q.id) ? '작성' : '미작성')} onClick={() => move(i)}>{i+1}</button>)}
+        </div>
+        <div className="nb-track"><i style={{width: count*100/questions.length+'%'}}/></div>
+      </aside>
+      <section className="nb-paper nb-pane">
+        {notice && <p className="nb-notice">{notice}</p>}
+        {unsaved.current.size > 0 && <p role="alert" className="nb-notice">임시 저장 공간이 부족하거나 사용할 수 없습니다. 시험을 종료하면 작성한 답안이 사라질 수 있습니다.</p>}
+        <div className="nb-path">문항 {currentIndex+1} / {questions.length}<ExamReviewStatusBadge reviewStatus={currentQuestion.review_status}/></div>
+        <h1>{currentQuestion.section_title || currentQuestion.chapter_title}</h1>
+        <div className="nb-question"><RichTextContent value={formatExamText(currentQuestion.question_text)}/></div>
+        <ExamReviewTools key={currentQuestion.id} question={currentQuestion} onSaved={handleReviewSaved}/>
+        <div className="nb-write">
+          <label htmlFor="answer">내 답안</label>
+          <AnswerComposer onReadingChange={setReading} key={currentQuestion.id} answer={currentDraft.userAnswer} answerImages={currentDraft.answerImages} disabled={busy}
+            onAnswerChange={userAnswer => updateDraft(currentQuestion.id, { ...currentDraft, userAnswer })}
+            onImagesChange={answerImages => updateDraft(currentQuestion.id, { ...currentDraft, answerImages })}/>
+        </div>
+        <div className="nb-actions">
+          <button className="nb-plain" disabled={busy || !currentIndex} onClick={() => move(currentIndex-1)}><NotebookIcon name="back"/>이전 문항</button>
+          <button className="nb-plain" disabled={busy || currentIndex === questions.length-1} onClick={() => move(currentIndex+1)}>다음 문항<NotebookIcon name="next"/></button>
+        </div>
+        <div className="nb-actions">
+          <small>모든 문항을 확인한 뒤 한 번에 제출해 주세요.</small>
+          <button className="nb-primary" disabled={busy || !count} onClick={() => {
+            if (window.confirm('작성 '+count+'개, 미작성 '+(questions.length-count)+'개입니다. 최종 제출하고 채점할까요?')) {
+              window.scrollTo(0,0);
+              void submitExamPaper();
+            }
+          }}>{submitting ? '채점 중…' : '최종 제출'}</button>
+        </div>
+        {submitNotice && <p className="nb-notice" role="alert">{submitNotice}</p>}
+      </section>
+    </main>}
+  </div>;
 }

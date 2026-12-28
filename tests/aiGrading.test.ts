@@ -78,6 +78,28 @@ describe('gradeAnswer fallback (AI 호출 실패 시 규칙 기반 채점)', () 
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('게스트가 제출한 짧은 0점 답안은 건너뛴 문항과 구분한다', async () => {
+    supabaseMock.getAccessToken.mockResolvedValue(null);
+    const { result } = await gradeAnswer({
+      ...baseInput,
+      userAnswer: '별개의 사례입니다.',
+      requiredKeywords: [],
+      optionalKeywords: [],
+    });
+    expect(result.score).toBe(0);
+    expect(result.resultStatus).toBe('WRONG');
+    expect(result.shouldAddWrongNote).toBe(true);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it('규칙 채점에서 충분히 일치한 답안은 근거 없는 감점 안내를 표시하지 않는다', async () => {
+    supabaseMock.getAccessToken.mockResolvedValue(null);
+    const { result } = await gradeAnswer(baseInput);
+    expect(result.resultStatus).toBe('EXCELLENT');
+    expect(result.reason).not.toContain('보완할 부분');
+    expect(result.reason).toContain('독립성');
+  });
+
   it('미응답 답안은 AI 호출 없이 바로 SKIPPED 처리한다', async () => {
     const { result, metadata } = await gradeAnswer({ ...baseInput, userAnswer: '모르겠어요' });
 

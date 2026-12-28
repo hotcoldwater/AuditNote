@@ -32,9 +32,15 @@ export function formatExamYears(examYears: string[]) {
 }
 
 function normalizeDisplayText(value: string) {
-  let next = value.replace(/\\n/g, '\n').replace(/\r/g, '');
+  let next = value
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\\n/g, '\n')
+    .replace(/\r/g, '');
 
   next = next.replace(/(?:^|\s)n\/\s*/gi, '\n');
+  next = next.replace(/[ \t]+\n/g, '\n');
+  next = next.replace(/\n[ \t]+/g, '\n');
+  next = next.replace(/[ \t]{2,}/g, ' ');
   next = next.replace(/(?:^|[\t ]+)(\(\d+\))/g, (_match, group, offset) => (offset === 0 ? group : `\n${group}`));
   next = next.replace(/(?:^|[\t ]+)(\d+\))/g, (_match, group, offset) => (offset === 0 ? group : `\n${group}`));
   next = next.replace(
