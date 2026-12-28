@@ -275,18 +275,24 @@ export function computeCoverageDetails(correctAnswer: string, userAnswer: string
 }
 
 function buildFeedbackFromRule(ruleScore: RuleScoringResult) {
-  const goodSegment =
-    ruleScore.includedRequiredKeywords.length > 0
-      ? `잘한 부분은 ${ruleScore.includedRequiredKeywords.slice(0, 2).join(', ')}를 반영한 점입니다`
-      : '잘한 부분은 정답 취지와 맞는 표현을 일부 반영한 점입니다';
-  const badSegment =
-    ruleScore.missingPoints.length > 0
-      ? `보완할 부분은 ${ruleScore.missingPoints.slice(0, 2).join(', ')} 보완이 필요한 점입니다`
-      : '보완할 부분은 세부 요건과 문장 연결을 더 분명히 적는 점입니다';
-
-  return {
-    reason: `${goodSegment}. ${badSegment}.`,
-  };
+  const included = [...ruleScore.includedRequiredKeywords, ...ruleScore.includedOptionalKeywords];
+  const matched = included.length ? '답안에서 ‘' + included.slice(0, 2).join('’, ‘') + '’ 표현을 확인했어요. ' : '';
+  if (ruleScore.isKeywordListOnly) {
+    return { reason: '핵심어를 연결해 어떤 상황에서 무엇을 해야 하는지 문장으로 써 보세요.' };
+  }
+  if (ruleScore.hasCriticalWrongConcepts) {
+    return { reason: '모범답안과 의미가 달라지는 표현을 확인해 보세요.' };
+  }
+  if (ruleScore.score >= 90 && !ruleScore.missingPoints.length) {
+    return { reason: matched + '모범답안의 주요 표현을 잘 반영했어요.' };
+  }
+  if (ruleScore.missingPoints.length) {
+    return { reason: matched + '아래 표시한 요건이 답안에 드러나는지 확인해 보세요.' };
+  }
+  if (!ruleScore.score) {
+    return { reason: '모범답안과 일치하는 표현이 적어요. 같은 뜻을 다르게 쓴 경우에는 아래 두 답안을 직접 비교해 보세요.' };
+  }
+  return { reason: matched + '모범답안과 비교해 빠진 요건이나 조건이 있는지 확인해 보세요.' };
 }
 
 function finalizeResult(base: Partial<ScoringResult>, ruleScore: RuleScoringResult, score: number) {
@@ -306,7 +312,8 @@ function finalizeResult(base: Partial<ScoringResult>, ruleScore: RuleScoringResu
     shouldAddWrongNote: base.shouldAddWrongNote ?? finalScore < 60,
   });
 
-  if (ruleScore.hasCriticalWrongConcepts && normalized.resultStatus !== 'SKIPPED') {
+  // Explicit skips already returned from gradeAnswer. Zero overlap can still be a submitted answer.
+  if (ruleScore.hasCriticalWrongConcepts || (normalized.score === 0 && base.resultStatus !== 'SKIPPED')) {
     normalized.resultStatus = 'WRONG';
     normalized.shouldAddWrongNote = true;
   }

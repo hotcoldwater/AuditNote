@@ -88,7 +88,8 @@ function normalizeDetails(details: Partial<ExamGradingPayload> | undefined, corr
 
 function normalizeResult(result: Partial<ScoringResult> | undefined, details: ExamGradingPayload): ScoringResult {
   const score = clampScore(typeof result?.score === 'number' ? result.score : details.score);
-  const resultStatus = deriveResultStatus(score);
+  // Empty answers have already returned through buildSkippedResponse.
+  const resultStatus = score === 0 ? 'WRONG' : deriveResultStatus(score);
 
   return {
     score,
